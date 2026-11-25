@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -60,8 +60,10 @@ const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
 });
 
 describe("UI safety and feedback", () => {
-  it("renders research text as text rather than HTML", () => {
+  it("renders expanded research text as text rather than HTML", async () => {
+    const user = userEvent.setup();
     const { container } = render(<SessionOverview session={session} tasks={[]} syncing={false} />);
+    await user.click(screen.getByRole("button", { name: "Показать тексты" }));
     expect(screen.getByText(session.question)).toBeVisible();
     expect(container.querySelector("img")).toBeNull();
   });
@@ -91,7 +93,7 @@ describe("UI safety and feedback", () => {
     expect(submit).toBeDisabled();
   });
 
-  it("keeps pasted response volatile until explicit preview and confirmation", async () => {
+  it("imports a response with one confirmation and closes after backend ACK", async () => {
     const user = userEvent.setup();
     const onImport = vi.fn().mockResolvedValue(undefined);
     render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
@@ -101,11 +103,12 @@ describe("UI safety and feedback", () => {
     expect(onImport).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toHaveTextContent("Gemini");
     expect(screen.getByRole("dialog")).toHaveTextContent("web_manual");
-    await user.click(screen.getByRole("button", { name: "Перейти к проверке" }));
-    expect(onImport).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Подтвердить и сохранить" }));
+    expect(screen.queryByRole("button", { name: /проверке|подтвердить/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Импортировать" }));
     expect(onImport).toHaveBeenCalledOnce();
     expect(onImport).toHaveBeenCalledWith(task, "Синтетический ответ", "create", undefined, "");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Ответ сохранён");
   });
 
   it("blocks an empty manual response", async () => {
@@ -113,8 +116,96 @@ describe("UI safety and feedback", () => {
     const onImport = vi.fn();
     render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
     await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
-    expect(screen.getByRole("button", { name: "Перейти к проверке" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Импортировать" })).toBeDisabled();
     expect(onImport).not.toHaveBeenCalled();
+  });
+
+  it("keeps pasted text after a failed import", async () => {
+    const user = userEvent.setup();
+    const onImport = vi.fn().mockRejectedValue(new Error("synthetic failure"));
+    render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    const textarea = screen.getByLabelText("Текст из официального веб-чата");
+    await user.type(textarea, "Ответ, который нельзя потерять");
+    await user.click(screen.getByRole("button", { name: "Импортировать" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Текст оставлен в форме");
+    expect(textarea).toHaveValue("Ответ, который нельзя потерять");
+    expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("blocks duplicate submission while the backend ACK is pending", async () => {
+    const user = userEvent.setup();
+    let acknowledge!: () => void;
+    const onImport = vi.fn(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+    render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    await user.type(screen.getByLabelText("Текст из официального веб-чата"), "Синтетический ответ");
+    const submit = screen.getByRole("button", { name: "Импортировать" });
+    await user.click(submit);
+    expect(screen.getByRole("button", { name: "Сохранение…" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранение…" }));
+    expect(onImport).toHaveBeenCalledOnce();
+    acknowledge();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("saves an existing response as a new immutable revision in one step", async () => {
+    const user = userEvent.setup();
+    const onImport = vi.fn().mockResolvedValue(undefined);
+    const tools = taskTools(onImport);
+    tools.responses = [{
+      result_id: "423e4567-e89b-42d3-a456-426614174000", task_id: task.task_id,
+      version: 3, sha256: "a".repeat(64), size_bytes: 10, source_type: "web_manual",
+      reported_model: null, created_at: session.created_at,
+    }];
+    render(<TaskList tasks={[{ ...task, status: "RECEIVED" }]} phase="R0" tools={tools} />);
+    await user.click(screen.getByRole("button", { name: "Новая редакция" }));
+    await user.type(screen.getByLabelText("Текст из официального веб-чата"), "Исправленная версия");
+    await user.click(screen.getByRole("button", { name: "Сохранить новую редакцию" }));
+    expect(onImport).toHaveBeenCalledWith(expect.objectContaining({ task_id: task.task_id }), "Исправленная версия", "revise", 3, "");
+    expect(screen.getByRole("status")).toHaveTextContent("Новая редакция сохранена");
+  });
+
+  it("reflects refreshed response status and R0 progress without a second confirmation", () => {
+    const tools = taskTools();
+    const { rerender } = render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
+    expect(screen.getByRole("heading", { name: "Прогресс R0: 0/8" })).toBeVisible();
+    rerender(<TaskList tasks={[{ ...task, status: "RECEIVED" }]} phase="R0" tools={{ ...tools, responses: [{
+      result_id: "423e4567-e89b-42d3-a456-426614174000", task_id: task.task_id,
+      version: 1, sha256: "b".repeat(64), size_bytes: 20, source_type: "web_manual",
+      reported_model: null, created_at: session.created_at,
+    }] }} />);
+    expect(screen.getByRole("heading", { name: "Прогресс R0: 1/8" })).toBeVisible();
+    expect(screen.getByText("Получено")).toBeVisible();
+  });
+
+  it("keeps research prompts collapsed, exposes exact text, and supports keyboard disclosure", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const active = { ...session, phase: "R0" as const, question: "Полный R0\nбез сокращения", perplexity_prompt: "Полный поиск" };
+    const { container, rerender } = render(<SessionOverview session={active} tasks={[]} syncing={false} />);
+    expect(screen.getByRole("heading", { name: "Промпты исследования" })).toBeVisible();
+    expect(container.querySelector(".research-prompts pre")).toBeNull();
+    const disclosure = screen.getByRole("button", { name: "Показать тексты" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "Копировать Основной R0" }));
+    await user.click(screen.getByRole("button", { name: "Копировать Perplexity" }));
+    expect(writeText.mock.calls).toEqual([[active.question], [active.perplexity_prompt]]);
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    disclosure.focus();
+    await user.keyboard("{Enter}");
+    expect(container.querySelector("#research-prompts-content pre")?.textContent).toBe("Полный R0\nбез сокращения");
+    expect(screen.getByText("Полный поиск")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Скрыть тексты" }));
+    rerender(<SessionOverview session={{ ...active, phase: "S1" }} tasks={[]} syncing={false} />);
+    expect(screen.getByRole("button", { name: "Показать тексты" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("omits the Perplexity row when no search prompt exists", () => {
+    render(<SessionOverview session={{ ...session, phase: "R0" }} tasks={[]} syncing={false} />);
+    expect(screen.getByText("Основной R0")).toBeVisible();
+    expect(screen.queryByText("Perplexity")).not.toBeInTheDocument();
   });
 
   it("shows numbered S1 package parts and copy progress", async () => {

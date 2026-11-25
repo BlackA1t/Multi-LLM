@@ -43,12 +43,15 @@ function useDialogFocus(onClose: () => void): RefObject<HTMLElement | null> {
   closeRef.current = onClose;
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    ref.current?.focus();
+    ref.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") closeRef.current();
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => { document.removeEventListener("keydown", onKeyDown); previous?.focus(); };
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      previous?.focus({ preventScroll: true });
+    };
   }, []);
   return ref;
 }
@@ -252,6 +255,12 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
   const [s2PartView, setS2PartView] = useState<{ index: number; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [importSuccess, setImportSuccess] = useState("");
+  useEffect(() => {
+    if (!importSuccess) return;
+    const timeout = window.setTimeout(() => setImportSuccess(""), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [importSuccess]);
   const openPrompt = async (task: ResearchTask) => {
     if (!tools) return;
     setLoading(true); setLocalError("");
@@ -478,6 +487,7 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
       })}
     </ul>}
     {localError && <p className="field-error" role="alert">{localError}</p>}
+    {importSuccess && <div className="success-toast" role="status">{importSuccess}</div>}
     {prompt && <TextDialog title={`Задание · ${providerById(prompt.task.provider_id)?.label ?? prompt.task.provider_id} · v${prompt.version} · SHA-256 ${prompt.sha256.slice(0, 12)}…`} text={prompt.text} onClose={() => setPrompt(null)} />}
     {viewing && <TextDialog title={`Сохранённый ответ · версия ${viewing.response.version}`} text={viewing.text} onClose={() => setViewing(null)} />}
     {s1PartView && <TextDialog title={`Пакет S1 · часть ${s1PartView.index + 1}/${s1Package?.part_count ?? "?"}`} text={s1PartView.text} onClose={() => setS1PartView(null)} />}
@@ -486,7 +496,10 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
     {importTask && tools && <ResponseImportDialog
       task={importTask}
       current={tools.responses.find((item) => item.task_id === importTask.task_id)}
-      onSave={tools.onImport}
+      onSave={async (...args) => {
+        await tools.onImport(...args);
+        setImportSuccess(args[2] === "revise" ? "Новая редакция сохранена." : "Ответ сохранён.");
+      }}
       onClose={() => setImportTask(null)}
     />}
     {actionTask && tools && <TaskRecoveryDialog task={actionTask} tasks={current} tools={tools} onClose={() => setActionTask(null)} />}
@@ -509,7 +522,6 @@ function ResponseImportDialog({ task, current, onSave, onClose }: {
 }) {
   const [text, setText] = useState("");
   const [model, setModel] = useState("");
-  const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [error, setError] = useState("");
@@ -530,23 +542,17 @@ function ResponseImportDialog({ task, current, onSave, onClose }: {
     } catch { setError("Ответ не сохранён. Текст оставлен в форме; восстановите соединение и повторите подтверждение."); }
     finally { savingRef.current = false; setSaving(false); }
   };
-  return <div className="dialog-backdrop" role="presentation"><section ref={dialogRef} tabIndex={-1} className="dialog-card import-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title">
-    <div className="dialog-heading"><div><p className="eyebrow">Шаг {preview ? "2 из 2" : "1 из 2"}</p><h2 id="import-title">{current ? "Новая редакция ответа" : "Импорт ответа"} · {providerLabel}</h2></div><button type="button" className="icon-button" onClick={requestClose} aria-label="Закрыть">×</button></div>
+  return <div className="dialog-backdrop" role="presentation"><section ref={dialogRef} tabIndex={-1} className="dialog-card import-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title" aria-busy={saving}>
+    <div className="dialog-heading"><h2 id="import-title">{current ? "Новая редакция ответа" : "Импорт ответа"} · {providerLabel}</h2><button type="button" className="icon-button" disabled={saving} onClick={requestClose} aria-label="Закрыть">×</button></div>
     <p className="import-metadata">Источник: <strong>web_manual</strong> · Модель: <strong>{model.trim() || "не указана"}</strong></p>
-    {!preview ? <>
-      <label htmlFor="response-text">Текст из официального веб-чата</label>
-      <textarea id="response-text" rows={14} value={text} onChange={(event) => setText(event.target.value)} disabled={saving} />
-      <label htmlFor="reported-model">Указанная модель <span className="optional">необязательно</span></label>
-      <input id="reported-model" value={model} onChange={(event) => setModel(event.target.value)} maxLength={200} disabled={saving} />
-      <p className="byte-count">{bytes.toLocaleString("ru-RU")} / {(8 * 1024 * 1024).toLocaleString("ru-RU")} байт</p>
-      {!text.trim() && <p className="field-error">Пустой ответ сохранить нельзя.</p>}
-      <button type="button" className="primary-button" disabled={!valid} onClick={() => setPreview(true)}>Перейти к проверке</button>
-    </> : <>
-      <p>Проверьте начало и конец: неполное копирование из веб-чата нельзя обнаружить автоматически. HTML и Markdown не исполняются.</p>
-      <div className="response-fragments"><div><strong>Начало</strong><pre className="text-viewer preview">{text.slice(0, 1000)}</pre></div><div><strong>Конец</strong><pre className="text-viewer preview">{text.slice(-1000)}</pre></div></div>
-      {error && <p className="field-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="secondary-button" disabled={saving} onClick={() => setPreview(false)}>Назад</button><button type="button" className="primary-button" disabled={saving} onClick={() => void save()}>{saving ? "Сохранение…" : "Подтвердить и сохранить"}</button></div>
-    </>}
+    <label htmlFor="response-text">Текст из официального веб-чата</label>
+    <textarea id="response-text" rows={14} value={text} onChange={(event) => setText(event.target.value)} disabled={saving} />
+    <label htmlFor="reported-model">Указанная модель <span className="optional">необязательно</span></label>
+    <input id="reported-model" value={model} onChange={(event) => setModel(event.target.value)} maxLength={200} disabled={saving} />
+    <p className="byte-count">{bytes.toLocaleString("ru-RU")} / {(8 * 1024 * 1024).toLocaleString("ru-RU")} байт</p>
+    {!text.trim() && <p className="field-error">Пустой ответ сохранить нельзя.</p>}
+    {error && <p className="field-error" role="alert">{error}</p>}
+    <div className="dialog-actions"><button type="button" className="primary-button" disabled={!valid || saving} onClick={() => void save()}>{saving ? "Сохранение…" : current ? "Сохранить новую редакцию" : "Импортировать"}</button></div>
   </section></div>;
 }
 
@@ -600,6 +606,34 @@ function DraftIntakeEditor({ session, busy, onSave }: {
   </section>;
 }
 
+function ResearchPrompts({ question, perplexityPrompt }: { question: string; perplexityPrompt?: string | null }) {
+  const [expanded, setExpanded] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const copy = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus(`${label}: промпт скопирован.`);
+    } catch {
+      setCopyStatus(`${label}: не удалось скопировать промпт.`);
+    }
+  };
+  return <section className="research-prompts" aria-labelledby="research-prompts-heading">
+    <div className="research-prompts-heading">
+      <h3 id="research-prompts-heading">Промпты исследования</h3>
+      <button type="button" className="text-button" aria-expanded={expanded} aria-controls="research-prompts-content" onClick={() => setExpanded((value) => !value)}>{expanded ? "Скрыть тексты" : "Показать тексты"}</button>
+    </div>
+    <ul className="research-prompt-list">
+      <li><span><strong>Основной R0</strong><small>Промпт для восьми независимых ответов</small></span><button type="button" className="secondary-button compact-button" aria-label="Копировать Основной R0" onClick={() => void copy("Основной R0", question)}>Копировать</button></li>
+      {perplexityPrompt && <li><span><strong>Perplexity</strong><small>Необязательный поисковый промпт</small></span><button type="button" className="secondary-button compact-button" aria-label="Копировать Perplexity" onClick={() => void copy("Perplexity", perplexityPrompt)}>Копировать</button></li>}
+    </ul>
+    {expanded && <div id="research-prompts-content" className="research-prompts-content">
+      <h4>Основной R0</h4><pre className="text-viewer">{question}</pre>
+      {perplexityPrompt && <><h4>Perplexity</h4><pre className="text-viewer">{perplexityPrompt}</pre></>}
+    </div>}
+    {copyStatus && <p className="copy-status" role="status">{copyStatus}</p>}
+  </section>;
+}
+
 export function SessionOverview({ session, tasks, syncing, tools, onUpdateIntake }: {
   session: ResearchSession;
   tasks: ResearchTask[];
@@ -618,11 +652,7 @@ export function SessionOverview({ session, tasks, syncing, tools, onUpdateIntake
     {syncing && <p className="sync-label" role="status">Синхронизация…</p>}
     {session.phase === "DRAFT" && onUpdateIntake
       ? <DraftIntakeEditor session={session} busy={tools?.busy ?? false} onSave={onUpdateIntake} />
-      : <section className="question-block" aria-labelledby="question-heading">
-          <h3 id="question-heading">Основной промпт R0</h3>
-          <pre className="text-viewer">{session.question}</pre>
-          {session.perplexity_prompt && <><h3>Поисковый промпт Perplexity</h3><pre className="text-viewer">{session.perplexity_prompt}</pre></>}
-        </section>}
+      : <ResearchPrompts question={session.question} perplexityPrompt={session.perplexity_prompt} />}
     <PhaseTimeline phase={session.phase} />
     <TaskList tasks={tasks} phase={session.phase} tools={tools} />
     <div className="future-placeholder">
