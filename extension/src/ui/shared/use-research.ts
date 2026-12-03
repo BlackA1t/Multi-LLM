@@ -31,9 +31,10 @@ export function useResearch() {
   const selectedId = useRef<string | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCreate = useRef<{ fingerprint: string; key: string } | null>(null);
+  const pendingCancel = useRef<{ fingerprint: string; key: string; session: ResearchSession } | null>(null);
   const pendingImport = useRef<{
     fingerprint: string; key: string; session: ResearchSession;
-    mode: "create" | "revise"; expectedResultVersion?: number;
+    mode: "create" | "revise"; expectedResultVersion?: number; cancellationCount: number;
   } | null>(null);
 
   const describeError = useCallback((caught: unknown): UiError => {
@@ -230,8 +231,9 @@ export function useResearch() {
     }
     // A refresh can show the saved response even if its commit ACK was lost.
     const fingerprint = JSON.stringify([session.session_id, task.task_id, text]);
-    if (pendingImport.current?.fingerprint !== fingerprint) {
-      pendingImport.current = { fingerprint, key: crypto.randomUUID(), session, mode, expectedResultVersion };
+    const cancellationCount = task.cancelled_responses?.length ?? 0;
+    if (pendingImport.current?.fingerprint !== fingerprint || pendingImport.current.cancellationCount !== cancellationCount) {
+      pendingImport.current = { fingerprint, key: crypto.randomUUID(), session, mode, expectedResultVersion, cancellationCount };
     }
     const attempt = pendingImport.current;
     try {
@@ -243,6 +245,25 @@ export function useResearch() {
     } catch (caught) {
       const code = caught instanceof UiBridgeError ? caught.detail.code : "INTERNAL_ERROR";
       if (!["HOST_UNAVAILABLE", "DISCONNECTED"].includes(code)) pendingImport.current = null;
+      throw caught;
+    }
+  }, [controller, session, taskAction]);
+
+  const cancelResponse = useCallback(async (response: ResponseMetadata) => {
+    if (!session || selectedId.current !== session.session_id) throw new Error("No matching active session");
+    const fingerprint = JSON.stringify([session.session_id, response.task_id, response.version]);
+    if (pendingCancel.current?.fingerprint !== fingerprint) {
+      pendingCancel.current = { fingerprint, key: crypto.randomUUID(), session };
+    }
+    const attempt = pendingCancel.current;
+    pendingImport.current = null;
+    try {
+      await taskAction(() => controller.cancelResponse(attempt.session, response, attempt.key), false);
+      pendingCancel.current = null;
+    } catch (caught) {
+      if (!(caught instanceof UiBridgeError) || !["HOST_UNAVAILABLE", "DISCONNECTED"].includes(caught.detail.code)) {
+        pendingCancel.current = null;
+      }
       throw caught;
     }
   }, [controller, session, taskAction]);
@@ -278,6 +299,7 @@ export function useResearch() {
     copyPrompt: (taskId: string) => session ? taskAction(() => controller.copyPrompt(session.session_id, taskId)) : Promise.reject(new Error("No session")),
     markAwaiting: (taskId: string) => session ? taskAction(() => controller.markAwaiting(session, taskId)) : Promise.reject(new Error("No session")),
     importResponse,
+    cancelResponse,
     loadResponse: (response: ResponseMetadata) => session ? controller.responseText(session.session_id, response) : Promise.reject(new Error("No session")),
     skipTask: (taskId: string, reason: string) => session ? taskAction(() => controller.skip(session, taskId, reason)) : Promise.reject(new Error("No session")),
     restoreTask: (taskId: string) => session ? taskAction(() => controller.restore(session, taskId)) : Promise.reject(new Error("No session")),

@@ -94,6 +94,11 @@ class TaskSkipRecord(BaseModel):
     manual: bool = True
 
 
+class CancelledResponse(BaseModel):
+    cancelled_at: datetime
+    response: ResponseMetadata
+
+
 class ResearchTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -111,6 +116,7 @@ class ResearchTask(BaseModel):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     skip_history: list[TaskSkipRecord] = Field(default_factory=list)
+    cancelled_responses: list[CancelledResponse] = Field(default_factory=list)
 
 
 class PromptArtifact(BaseModel):

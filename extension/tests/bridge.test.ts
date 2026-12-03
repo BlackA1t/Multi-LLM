@@ -23,7 +23,7 @@ const operations = [
   "system.hello", "session.create", "session.update_intake", "session.get", "session.list", "session.start",
   "session.pause", "session.resume", "session.advance", "task.list",
   "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
-  "response.upload.begin", "response.upload.part", "response.upload.commit",
+  "response.upload.begin", "response.upload.part", "response.upload.commit", "response.cancel",
   "response.upload.abort", "response.list", "response.chunk",
   "task.skip", "task.restore",
   "s1.package.prepare", "s1.package.get", "s1.package.part.chunk", "s1.package.part.copy",

@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from .migration import migrate
 from .models import (
     Assignment,
+    CancelledResponse,
     Phase,
     PromptMetadata,
     ResearchSession,
@@ -244,7 +245,26 @@ class ResearchRepository:
             for record in history:
                 details = dict(record)
                 by_task.setdefault(details.pop("entity_id"), []).append(TaskSkipRecord(**details))
-        return [self._task(row).model_copy(update={"skip_history": by_task.get(row["task_id"], [])}) for row in rows]
+            cancellations = connection.execute(
+                """SELECT e.created_at AS cancelled_at, r.task_id, c.result_id, c.version,
+                          c.source_type, c.reported_model, v.size_bytes, v.sha256, v.created_at
+                   FROM session_events e JOIN response_cancellations c USING(event_id)
+                   JOIN research_results r ON r.result_id = c.result_id
+                   JOIN response_revisions v ON v.result_id = c.result_id AND v.version = c.version
+                   WHERE e.session_id = ? ORDER BY e.revision""",
+                (str(session_id),),
+            )
+            cancelled_by_task: dict[str, list[CancelledResponse]] = {}
+            for record in cancellations:
+                details = dict(record)
+                cancelled_at = details.pop("cancelled_at")
+                cancelled_by_task.setdefault(details["task_id"], []).append(
+                    CancelledResponse(cancelled_at=cancelled_at, response=ResponseMetadata(**details))
+                )
+        return [self._task(row).model_copy(update={
+            "skip_history": by_task.get(row["task_id"], []),
+            "cancelled_responses": cancelled_by_task.get(row["task_id"], []),
+        }) for row in rows]
 
     def list_events(self, session_id: UUID | str) -> list[SessionEvent]:
         with closing(self._connection()) as connection:
@@ -731,7 +751,7 @@ class ResearchRepository:
                       r.reported_model,
                       r.result_id, r.current_revision AS result_version, v.sha256, v.response_text
                FROM research_tasks t
-               LEFT JOIN research_results r ON r.task_id = t.task_id
+               LEFT JOIN research_results r ON r.task_id = t.task_id AND t.status = 'RECEIVED'
                LEFT JOIN response_revisions v
                  ON v.result_id = r.result_id AND v.version = r.current_revision
                WHERE t.session_id = ? AND t.phase = ? AND t.kind = ?
@@ -772,7 +792,7 @@ class ResearchRepository:
             """SELECT t.provider_id, t.task_id, t.status, t.gap_reason, r.reported_model,
                       r.result_id, r.current_revision AS result_version, v.sha256, v.response_text
                FROM research_tasks t
-               LEFT JOIN research_results r ON r.task_id = t.task_id
+               LEFT JOIN research_results r ON r.task_id = t.task_id AND t.status = 'RECEIVED'
                LEFT JOIN response_revisions v
                  ON v.result_id = r.result_id AND v.version = r.current_revision
                WHERE t.session_id = ? AND t.phase = ? AND t.kind = ? LIMIT 1""",
@@ -995,7 +1015,9 @@ class ResearchRepository:
             (str(package_id),),
         ).fetchall()
         current = connection.execute(
-            "SELECT current_revision FROM research_results WHERE result_id = ?",
+            """SELECT r.current_revision FROM research_results r
+               JOIN research_tasks t ON t.task_id = r.task_id
+               WHERE r.result_id = ? AND t.status = 'RECEIVED'""",
             (row["s1_result_id"],),
         ).fetchone()
         stale = not current or current["current_revision"] != row["s1_result_version"]
@@ -1361,10 +1383,13 @@ class ResearchRepository:
             session = self._locked_session(connection, session_id, expected_revision)
             task = self._active_response_task(connection, session, task_id)
             result = connection.execute(
-                "SELECT current_revision FROM research_results WHERE task_id = ?", (str(task_id),)
+                """SELECT r.current_revision,
+                          EXISTS(SELECT 1 FROM response_cancellations c
+                                 WHERE c.result_id = r.result_id AND c.version = r.current_revision) AS cancelled
+                   FROM research_results r WHERE r.task_id = ?""", (str(task_id),)
             ).fetchone()
             if mode == "create":
-                if result or TaskStatus(task["status"]) not in {TaskStatus.PROMPT_READY, TaskStatus.AWAITING_USER}:
+                if (result and not result["cancelled"]) or TaskStatus(task["status"]) not in {TaskStatus.PROMPT_READY, TaskStatus.AWAITING_USER}:
                     raise ResearchDomainError("INVALID_PHASE", "Task cannot accept an initial response")
             elif not result or TaskStatus(task["status"]) != TaskStatus.RECEIVED:
                 raise ResearchDomainError("INVALID_PHASE", "Task has no response to revise")
@@ -1495,14 +1520,14 @@ class ResearchRepository:
                     (upload["task_id"], upload["sha256"]),
                 ).fetchone():
                     raise ResearchDomainError("CLIPBOARD_PROMPT", "В буфере находится задание, а не ответ модели.")
-                if result and connection.execute(
+                if result and upload["mode"] == "revise" and connection.execute(
                     "SELECT 1 FROM response_revisions WHERE result_id = ? AND version = ? AND sha256 = ?",
                     (result["result_id"], result["current_revision"], upload["sha256"]),
                 ).fetchone():
                     raise ResearchDomainError("DUPLICATE_RESPONSE", "Этот текст уже сохранён для данного задания.")
-            if upload["mode"] == "create":
-                if result:
-                    raise ResearchDomainError("INVALID_PHASE", "Task already has a response")
+            if not result:
+                if upload["mode"] != "create":
+                    raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)
                 result_id = str(uuid4())
                 version = 1
                 connection.execute(
@@ -1510,7 +1535,13 @@ class ResearchRepository:
                     (result_id, upload["task_id"], source_type, reported_model, version, now),
                 )
             else:
-                if not result or result["current_revision"] != upload["expected_result_version"]:
+                if upload["mode"] == "create":
+                    if not connection.execute(
+                        "SELECT 1 FROM response_cancellations WHERE result_id = ? AND version = ?",
+                        (result["result_id"], result["current_revision"]),
+                    ).fetchone():
+                        raise ResearchDomainError("INVALID_PHASE", "Task already has a response")
+                elif result["current_revision"] != upload["expected_result_version"]:
                     raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)
                 result_id = result["result_id"]
                 version = result["current_revision"] + 1
@@ -1599,13 +1630,80 @@ class ResearchRepository:
             connection.execute("DELETE FROM response_uploads WHERE upload_id = ?", (str(upload_id),))
             return result_receipt
 
+    def cancel_response(
+        self, session_id: UUID | str, task_id: UUID | str, *, expected_revision: int,
+        expected_result_version: int, idempotency_key: str,
+    ) -> ResearchSession:
+        operation = "response.cancel"
+        payload = (str(session_id), str(task_id), expected_revision, expected_result_version)
+        digest = _request_hash(payload)
+        with self._transaction() as connection:
+            receipt = connection.execute(
+                "SELECT request_hash, receipt_json FROM operation_receipts WHERE operation = ? AND idempotency_key = ?",
+                (operation, idempotency_key),
+            ).fetchone()
+            if receipt:
+                if receipt["request_hash"] != digest:
+                    raise ResearchDomainError("BAD_REQUEST", "Idempotency key was used with different arguments")
+                return ResearchSession.model_validate_json(receipt["receipt_json"])
+            session = self._locked_session(connection, session_id, expected_revision)
+            if session["status"] != SessionStatus.ACTIVE.value:
+                raise ResearchDomainError("INVALID_PHASE", "Only an active session can cancel a response")
+            task = self._active_response_task(connection, session, task_id)
+            result = connection.execute(
+                "SELECT * FROM research_results WHERE task_id = ?", (str(task_id),),
+            ).fetchone()
+            if task["status"] != TaskStatus.RECEIVED.value or not result:
+                raise ResearchDomainError("INVALID_PHASE", "Task has no active response to cancel")
+            if result["current_revision"] != expected_result_version:
+                raise StaleRevisionError()
+            now = _timestamp()
+            phase = Phase(session["phase"])
+            task_phase = Phase(task["phase"])
+            gap_reason = session["gap_reason"]
+            if phase == Phase.S2 and task_phase != Phase.S2:
+                r0 = self._get_s1_package(connection, session_id)
+                gap_reason = None if r0.r0_complete else "R0: участники пропущены пользователем"
+            if task_phase != phase:
+                # S1 and reviews can be corrected while their downstream stages are active.
+                affected = (TaskKind.S1_REVIEW.value, TaskKind.S2_SYNTHESIS.value) if task_phase == Phase.S1 else (
+                    TaskKind.S2_SYNTHESIS.value,
+                )
+                placeholders = ",".join("?" for _ in affected)
+                connection.execute(
+                    f"""UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ?
+                        WHERE session_id = ? AND kind IN ({placeholders}) AND status != ?""",
+                    (TaskStatus.STALE.value, now, str(session_id), *affected, TaskStatus.STALE.value),
+                )
+            connection.execute(
+                """UPDATE research_tasks SET status = ?, gap_reason = NULL, revision = revision + 1,
+                          updated_at = ? WHERE task_id = ?""",
+                (TaskStatus.PROMPT_READY.value, now, str(task_id)),
+            )
+            updated = self._update_session(
+                connection, session, phase=task_phase, status=SessionStatus.ACTIVE, gap_reason=gap_reason, now=now,
+            )
+            event = self._event(connection, str(session_id), "response.cancelled", str(task_id), updated.revision, now)
+            connection.execute(
+                "INSERT INTO response_cancellations VALUES (?, ?, ?, ?, ?)",
+                (event, result["result_id"], expected_result_version, result["source_type"], result["reported_model"]),
+            )
+            connection.execute(
+                "INSERT INTO operation_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (operation, idempotency_key, str(session_id), str(task_id), digest, updated.model_dump_json(), now),
+            )
+            return updated
+
     def list_responses(self, session_id: UUID | str, task_id: UUID | str | None = None) -> list[ResponseMetadata]:
         sql = """SELECT r.result_id, r.task_id, r.current_revision AS version, r.source_type,
                         r.reported_model, v.size_bytes, v.sha256, v.created_at
                  FROM research_results r
                  JOIN research_tasks t ON t.task_id = r.task_id
                  JOIN response_revisions v ON v.result_id = r.result_id AND v.version = r.current_revision
-                 WHERE t.session_id = ?"""
+                 WHERE t.session_id = ? AND NOT EXISTS (
+                     SELECT 1 FROM response_cancellations c
+                     WHERE c.result_id = r.result_id AND c.version = r.current_revision
+                 )"""
         params: list[object] = [str(session_id)]
         if task_id is not None:
             sql += " AND r.task_id = ?"

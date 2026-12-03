@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from multi_llm.research import ResearchSessionService
-from multi_llm.research.migration import BASE_SCHEMA
+from multi_llm.research.migration import BASE_SCHEMA, SKIP_SCHEMA
 from multi_llm.research.models import Phase, SessionStatus, TaskKind, TaskStatus
 from multi_llm.research.workflow import ResearchDomainError
 from tests.research.test_p105b_synthesis import _advance_s1, _started, _upload
@@ -97,10 +97,14 @@ def test_clipboard_rejects_task_prompt_and_same_revision_but_accepts_equal_cross
     assert original.decode() == text
 
 
-def test_additive_schema_migration_preserves_existing_session(tmp_path):
+@pytest.mark.parametrize("old_version", [1, 2])
+def test_additive_schema_migration_preserves_existing_session(tmp_path, old_version):
     path = tmp_path / "research.db"
     with sqlite3.connect(path) as connection:
         connection.executescript(BASE_SCHEMA)
+        if old_version == 2:
+            connection.executescript(SKIP_SCHEMA)
+            connection.execute("UPDATE schema_identity SET version = 2")
         connection.execute(
             """INSERT INTO research_sessions
                (session_id, question, phase, status, create_idempotency_key, created_at, updated_at)
@@ -112,7 +116,7 @@ def test_additive_schema_migration_preserves_existing_session(tmp_path):
     assert service.get("123e4567-e89b-42d3-a456-426614174000").question == "Synthetic before migration"
     with sqlite3.connect(path) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert connection.execute("SELECT version FROM schema_identity").fetchone() == (2,)
+        assert connection.execute("SELECT version FROM schema_identity").fetchone() == (3,)
 
 
 def test_previous_manual_response_and_unavailable_task_are_readable(tmp_path):

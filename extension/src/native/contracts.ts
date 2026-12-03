@@ -111,6 +111,7 @@ export interface ResearchTask {
   created_at: string;
   updated_at: string;
   skip_history?: { provider_id: string; phase: Phase; reason: string; skipped_at: string; manual: boolean }[];
+  cancelled_responses?: { cancelled_at: string; response: ResponseMetadata }[];
 }
 
 export interface SessionListResult {

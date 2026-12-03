@@ -308,6 +308,15 @@ class ResearchSessionService:
     def abort_upload(self, upload_id: UUID | str) -> bool:
         return self.repository.abort_upload(upload_id)
 
+    def cancel_response(
+        self, session_id: UUID | str, task_id: UUID | str, *, expected_revision: int,
+        expected_result_version: int, idempotency_key: str,
+    ) -> ResearchSession:
+        return self.repository.cancel_response(
+            session_id, task_id, expected_revision=expected_revision,
+            expected_result_version=expected_result_version, idempotency_key=idempotency_key,
+        )
+
     def list_responses(
         self, session_id: UUID | str, task_id: UUID | str | None = None
     ) -> list[ResponseMetadata]:

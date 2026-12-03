@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -41,6 +41,7 @@ const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
   onCopyPrompt: vi.fn().mockResolvedValue(undefined),
   onAwaiting: vi.fn().mockResolvedValue(undefined),
   onImport,
+  onCancelResponse: vi.fn().mockResolvedValue(undefined),
   onLoadResponse: vi.fn().mockResolvedValue("stored response"),
   onSkip: vi.fn().mockResolvedValue(undefined),
   onRestore: vi.fn().mockResolvedValue(undefined),
@@ -76,7 +77,7 @@ describe("UI safety and feedback", () => {
     expect(request).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
     expect(request).toHaveBeenCalledWith({ permissions: ["clipboardRead"] });
-    expect(tools.onImport).toHaveBeenCalledExactlyOnceWith(task, text, "create", undefined);
+    expect(tools.onImport).toHaveBeenCalledExactlyOnceWith(task, text, "create");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("Ответ сохранён.")).toBeVisible();
   });
@@ -126,12 +127,15 @@ describe("UI safety and feedback", () => {
     await user.click(screen.getByRole("button", { name: "Пропустить" }));
     expect(tools.onSkip).toHaveBeenCalledWith(task.task_id, "Пропущено пользователем");
     expect(screen.queryByRole("dialog")).toBeNull();
-    rerender(<TaskList tasks={[{ ...task, status: "SKIPPED_WITH_REASON" }]} phase="R0" tools={tools} />);
+    rerender(<TaskList tasks={[{ ...task, status: "SKIPPED_WITH_REASON", gap_reason: "Synthetic reason" }]} phase="R0" tools={tools} />);
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Задание", "Копировать", "Открыть сайт", "Восстановить задание",
+      "Восстановить",
     ]);
+    const card = screen.getByText("Gemini").closest("li")!;
+    expect(within(card).getByText("Пропущено")).toBeVisible();
+    expect(card).not.toHaveTextContent("Synthetic reason");
     expect(screen.getByText(/Обработано: 1\/8.*Пропущено: 1/)).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Восстановить задание" }));
+    await user.click(screen.getByRole("button", { name: "Восстановить" }));
     expect(tools.onRestore).toHaveBeenCalledWith(task.task_id);
   });
   it("renders expanded research text as text rather than HTML", async () => {
@@ -167,7 +171,7 @@ describe("UI safety and feedback", () => {
     expect(submit).toBeDisabled();
   });
 
-  it("imports a new immutable revision from the clipboard and can view the saved response", async () => {
+  it("views, cancels and reimports a received answer from the clipboard", async () => {
     const text = "  Исправленная версия 🚀\n";
     const { user, read } = clipboard(userEvent.setup(), text);
     const tools = taskTools();
@@ -177,18 +181,44 @@ describe("UI safety and feedback", () => {
       reported_model: null, created_at: session.created_at,
     };
     tools.responses = [previous];
-    render(<TaskList tasks={[{ ...task, status: "RECEIVED" }]} phase="R0" tools={tools} />);
-    await user.click(screen.getByRole("button", { name: "Новая редакция" }));
-    expect(tools.onImport).toHaveBeenCalledWith(
-      expect.objectContaining({ task_id: task.task_id }), text, "revise", 3,
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Пропустить" })).toBeNull();
-    expect(screen.getByText("Ответ сохранён.")).toBeVisible();
+    const { rerender } = render(<TaskList tasks={[{ ...task, status: "RECEIVED" }]} phase="R0" tools={tools} />);
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Просмотреть", "Отмена"]);
+    expect(screen.queryByText(/SHA-256/)).toBeNull();
+    expect(screen.getByText(/Обработано: 1\/8.*Получено: 1/)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Просмотреть" }));
     expect(tools.onLoadResponse).toHaveBeenCalledWith(previous);
     expect(screen.getByRole("dialog")).toHaveTextContent("stored response");
+    expect(screen.getByRole("dialog")).toHaveTextContent(previous.sha256);
+    await user.click(screen.getByRole("button", { name: "Закрыть" }));
+    await user.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(tools.onCancelResponse).toHaveBeenCalledExactlyOnceWith(previous);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const reopened = { ...task, cancelled_responses: [{ response: previous, cancelled_at: session.updated_at }] };
+    rerender(<TaskList tasks={[reopened]} phase="R0" tools={{ ...tools, responses: [] }} />);
+    expect(screen.getByText(/Обработано: 0\/8.*Получено: 0/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    expect(tools.onImport).toHaveBeenCalledWith(reopened, text, "create");
     expect(read).toHaveBeenCalledOnce();
+    await user.click(screen.getByText("История заданий"));
+    await user.click(screen.getByRole("button", { name: "Просмотреть отменённый ответ" }));
+    expect(tools.onLoadResponse).toHaveBeenLastCalledWith(previous);
+  });
+
+  it.each([
+    ["R0", "SEARCH_EVIDENCE", ["Просмотреть", "Отмена"]],
+    ["S1", "S1_SYNTHESIS", ["Просмотреть", "Отмена"]],
+    ["S1_REVIEW", "S1_REVIEW", ["Просмотреть", "Отмена"]],
+    ["DONE", "S2_SYNTHESIS", ["Просмотреть"]],
+  ] as const)("uses the compact received controls for %s / %s", (phase, kind, expected) => {
+    const tasks: ResearchTask[] = [{ ...task, phase: phase === "DONE" ? "S2" : phase, kind, status: "RECEIVED" }];
+    const tools = taskTools();
+    tools.responses = [{
+      result_id: "result", task_id: task.task_id, version: 1, source_type: "clipboard_manual",
+      sha256: "a".repeat(64), size_bytes: 10, reported_model: null, created_at: session.created_at,
+    }];
+    render(<TaskList tasks={tasks} phase={phase} tools={tools} />);
+    expect(within(screen.getByText("Gemini").closest("li")!).getAllByRole("button")
+      .map((button) => button.textContent)).toEqual(expected);
   });
 
   it("reflects refreshed response status and R0 progress without a second confirmation", () => {

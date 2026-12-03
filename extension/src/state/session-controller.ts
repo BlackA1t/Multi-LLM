@@ -297,6 +297,13 @@ export class SessionController {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
 
+  cancelResponse(session: ResearchSession, response: ResponseMetadata, key: string): Promise<ResearchSession> {
+    return this.client.request("response.cancel", {
+      session_id: session.session_id, task_id: response.task_id, expected_revision: session.revision,
+      expected_result_version: response.version, idempotency_key: key,
+    }, isResearchSession);
+  }
+
   restore(session: ResearchSession, taskId: string, key = crypto.randomUUID()): Promise<ResearchTask> {
     return this.client.request("task.restore", {
       session_id: session.session_id, task_id: taskId, expected_revision: session.revision,

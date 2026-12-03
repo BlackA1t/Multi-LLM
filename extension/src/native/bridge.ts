@@ -27,6 +27,7 @@ const REQUIRED_OPERATIONS = [
   "response.upload.begin",
   "response.upload.part",
   "response.upload.commit",
+  "response.cancel",
   "response.upload.abort",
   "response.list",
   "response.chunk",

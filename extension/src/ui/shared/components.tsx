@@ -33,7 +33,7 @@ const statusLabels: Record<string, string> = {
   AWAITING_USER: "Ожидает пользователя",
   RECEIVED: "Получено",
   UNAVAILABLE: "Недоступно",
-  SKIPPED_WITH_REASON: "Пропущено с причиной",
+  SKIPPED_WITH_REASON: "Пропущено",
   STALE: "Устарело",
   FAILED: "Ошибка",
 };
@@ -210,6 +210,7 @@ export interface TaskTools {
   onCopyPrompt: (taskId: string) => Promise<unknown>;
   onAwaiting: (taskId: string) => Promise<unknown>;
   onImport: (task: ResearchTask, text: string, mode: "create" | "revise", version?: number) => Promise<unknown>;
+  onCancelResponse: (response: ResponseMetadata) => Promise<unknown>;
   onLoadResponse: (response: ResponseMetadata) => Promise<string>;
   onSkip: (taskId: string, reason: string) => Promise<unknown>;
   onRestore: (taskId: string) => Promise<unknown>;
@@ -243,6 +244,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
   const [prompt, setPrompt] = useState<{ task: ResearchTask; text: string; version: number; sha256: string } | null>(null);
   const importLock = useRef(false);
   const [readingTask, setReadingTask] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [viewing, setViewing] = useState<{ response: ResponseMetadata; text: string } | null>(null);
   const [s1Package, setS1Package] = useState<S1PackageMetadata | null>(null);
   const [copiedParts, setCopiedParts] = useState<Set<number>>(() => new Set());
@@ -250,13 +252,31 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
   const [reviewPackages, setReviewPackages] = useState<ReviewerPackageMetadata[]>([]);
   const [reviewCopiedParts, setReviewCopiedParts] = useState<Record<string, Set<number>>>({});
   const [reviewPartView, setReviewPartView] = useState<{ package: ReviewerPackageMetadata; index: number; text: string } | null>(null);
-  const [s2Package, setS2Package] = useState<S2PackageMetadata | null>(null);
+  const [loadedS2Package, setS2Package] = useState<S2PackageMetadata | null>(null);
+  const s2Package = current.some((task) => task.task_id === loadedS2Package?.task_id) ? loadedS2Package : null;
   const [s2CopiedParts, setS2CopiedParts] = useState<Set<number>>(() => new Set());
   const [s2PartView, setS2PartView] = useState<{ index: number; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState("");
   const [importError, setImportError] = useState("");
   const [importSuccess, setImportSuccess] = useState("");
+  const cancelResponse = async (response: ResponseMetadata) => {
+    if (!tools || tools.busy || importLock.current) return;
+    importLock.current = true;
+    setCancelling(true);
+    setLocalError("");
+    setImportSuccess("");
+    setImportError("");
+    try {
+      await tools.onCancelResponse(response);
+      setImportSuccess("Использование ответа отменено.");
+    } catch {
+      setLocalError("Не удалось подтвердить отмену ответа. Обновите сессию или повторите отмену.");
+    } finally {
+      importLock.current = false;
+      setCancelling(false);
+    }
+  };
   useEffect(() => {
     if (!importSuccess) return;
     const timeout = window.setTimeout(() => setImportSuccess(""), 4000);
@@ -267,7 +287,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
     const timeout = window.setTimeout(() => setImportError(""), 8000);
     return () => window.clearTimeout(timeout);
   }, [importError]);
-  const importClipboard = async (task: ResearchTask, current?: ResponseMetadata) => {
+  const importClipboard = async (task: ResearchTask) => {
     if (!tools || tools.busy || importLock.current) return;
     importLock.current = true;
     setReadingTask(task.task_id);
@@ -292,7 +312,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
         return;
       }
       try {
-        await tools.onImport(task, text, current ? "revise" : "create", current?.version);
+        await tools.onImport(task, text, "create");
         setImportSuccess("Ответ сохранён.");
       } catch (error) {
         if (error instanceof UiBridgeError && ["CLIPBOARD_PROMPT", "DUPLICATE_RESPONSE"].includes(error.detail.code)) {
@@ -306,9 +326,15 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
       setReadingTask(null);
     }
   };
-  const importButton = (task: ResearchTask, current: ResponseMetadata | undefined, label: string, disabled = false) =>
-    <button type="button" className="primary-button compact-button" disabled={disabled || tools?.busy || readingTask !== null}
-      onClick={() => void importClipboard(task, current)}>{readingTask === task.task_id ? "Импорт…" : label}</button>;
+  const importButton = (task: ResearchTask, disabled = false) =>
+    <button type="button" className="primary-button compact-button" disabled={disabled || tools?.busy || cancelling || readingTask !== null}
+      onClick={() => void importClipboard(task)}>{readingTask === task.task_id ? "Импорт…" : "Импорт ответа"}</button>;
+  const responseButtons = (response: ResponseMetadata, viewLabel = "Просмотреть") => <>
+    <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>{viewLabel}</button>
+    {active && phase !== "DONE" && <button type="button" className="text-button"
+      disabled={tools?.busy || cancelling || readingTask !== null}
+      onClick={() => void cancelResponse(response)}>Отмена</button>}
+  </>;
   const changeSkip = async (task: ResearchTask) => {
     if (!tools || tools.busy || importLock.current) return;
     setLocalError("");
@@ -457,30 +483,40 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
     {phase === "S1_REVIEW" && tools && <div className="task-actions review-stage-actions">
       <button type="button" className="secondary-button" disabled={tools.busy || loading} onClick={() => void loadReviewPackages()}>{reviewPackages.length ? "Обновить пакеты" : "Показать пакеты"}</button>
       {(reviewPackages.length === 0 || reviewPackages.some((item) => item.stale)) && <button type="button" className="primary-button compact-button" disabled={tools.busy || loading} onClick={() => void prepareReviewers()}>Подготовить для текущей S1</button>}
-      {s1Task && s1Response && <><button type="button" className="text-button" disabled={loading} onClick={() => void viewResponse(s1Response)}>Просмотреть S1</button>{importButton(s1Task, s1Response, "Новая редакция S1", !active)}</>}
+      {s1Task && s1Response && responseButtons(s1Response, "Просмотреть S1")}
     </div>}
     {phase === "S1_REVIEW" && reviewPackages.some((item) => item.stale) && <p className="field-error" role="alert">S1 изменилась. Старые пакеты и рецензии сохранены, но не считаются актуальной проверкой. Подготовьте новый набор 0/3.</p>}
     {current.length > 0 && <ul className="task-list">
       {current.map((task) => {
         const response = tools?.responses.find((item) => item.task_id === task.task_id);
         const skipped = task.status === "SKIPPED_WITH_REASON";
-        return <li key={task.task_id} className="task-card">
-          <span className="task-index">{task.ordinal + 1}</span>
-          <div className="task-identity"><strong>{providerById(task.provider_id)?.label || task.provider_id || "Локальная операция"}</strong><span>{task.kind === "SEARCH_EVIDENCE" ? "Отдельный поиск · не входит в R0" : task.kind === "S1_SYNTHESIS" ? "Первый аналитический синтез" : task.role}</span></div>
+        const received = task.status === "RECEIVED";
+        const compact = received || skipped;
+        const canSkip = active && ["R0_RESPONSE", "SEARCH_EVIDENCE", "S1_REVIEW"].includes(task.kind)
+          && ["PENDING", "PROMPT_READY", "AWAITING_USER", "UNAVAILABLE", "FAILED"].includes(task.status);
+        return <li key={task.task_id} className={compact ? "task-card compact-task" : "task-card"}>
+          {!compact && <span className="task-index">{task.ordinal + 1}</span>}
+          <div className="task-identity"><strong>{providerById(task.provider_id)?.label || task.provider_id || "Локальная операция"}</strong>{!compact && <span>{task.kind === "SEARCH_EVIDENCE" ? "Отдельный поиск · не входит в R0" : task.kind === "S1_SYNTHESIS" ? "Первый аналитический синтез" : task.role}</span>}</div>
           <span className={`status-badge status-${task.status.toLowerCase()}`}><span aria-hidden="true">●</span>{statusLabels[task.status]}</span>
+          {tools && compact && <div className="task-actions compact-task-actions">
+            {received && response && responseButtons(response)}
+            {skipped && active && <button type="button" className="text-button" disabled={tools.busy || cancelling || readingTask !== null}
+              onClick={() => void changeSkip(task)}>Восстановить</button>}
+          </div>}
+          {!compact && <>
           {tools && task.phase === "R0" && <div className="task-actions">
             <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void openPrompt(task)}>Задание</button>
             <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void copyPrompt(task)}>Копировать</button>
             {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть сайт</button>}
-            {!skipped && importButton(task, response, response ? "Новая редакция" : "Импорт ответа", !active)}
-            {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть</button>}
+            {importButton(task, !active)}
+            {canSkip && <button type="button" className="text-button" disabled={tools.busy || cancelling || readingTask !== null}
+              onClick={() => void changeSkip(task)}>Пропустить</button>}
           </div>}
           {tools && task.kind === "S1_SYNTHESIS" && <>
             <div className="task-actions">
               <button type="button" className="secondary-button" disabled={loading || tools.busy} onClick={() => void loadS1Package()}>{s1Package ? "Обновить манифест" : "Показать пакет S1"}</button>
               <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат ChatGPT</button>
-              {importButton(task, response, response ? "Новая редакция S1" : "Импортировать S1", !active || Boolean(s1Package?.stale))}
-              {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S1</button>}
+              {importButton(task, !active || Boolean(s1Package?.stale))}
             </div>
             {s1Package && <section className="s1-package" aria-label="Части пакета S1">
               <p role="status">Скопировано частей: {copiedParts.size}/{s1Package.part_count}</p>
@@ -502,8 +538,9 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
             return <>
               <div className="task-actions">
                 {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат</button>}
-                {!skipped && importButton(task, response, response ? "Новая редакция" : "Импортировать рецензию", !active || !pkg || pkg.stale)}
-                {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть рецензию</button>}
+                {importButton(task, !active || !pkg || pkg.stale)}
+                {canSkip && <button type="button" className="text-button" disabled={tools.busy || cancelling || readingTask !== null}
+                  onClick={() => void changeSkip(task)}>Пропустить</button>}
               </div>
               {pkg ? <section className="s1-package" aria-label={`Пакет рецензента ${task.provider_id}`}>
                 <p role="status">Скопировано частей: {copied.size}/{pkg.part_count}</p>
@@ -526,8 +563,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
               {phase === "S2" && (!s2Package || s2Package.stale) && <button type="button" className="primary-button compact-button" disabled={loading || tools.busy} onClick={() => void loadS2Package(true)}>Подготовить актуальный пакет</button>}
               {phase === "S2" && s2Package?.stale && <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void prepareReviewers()}>Новые рецензии для изменённой S1</button>}
               {phase === "S2" && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат ChatGPT</button>}
-              {(response || phase === "S2") && importButton(task, response, response ? "Новая редакция S2" : "Импортировать S2", !response && (!active || !s2Package || s2Package.stale))}
-              {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S2</button>}
+              {phase === "S2" && importButton(task, !active || !s2Package || s2Package.stale)}
             </div>
             {s2Package && <section className="s1-package" aria-label="Части пакета S2">
               <p role="status">Скопировано частей: {s2CopiedParts.size}/{s2Package.part_count}</p>
@@ -544,30 +580,46 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
               <p className="action-help">Передайте все части по порядку в один новый чат ChatGPT Plus. Финализация начинается только после последней части.</p>
             </section>}
           </>}
-          {tools && active && ["R0_RESPONSE", "SEARCH_EVIDENCE", "S1_REVIEW"].includes(task.kind)
-            && ["PENDING", "PROMPT_READY", "AWAITING_USER", "UNAVAILABLE", "FAILED", "SKIPPED_WITH_REASON"].includes(task.status)
-            && <div className="task-actions"><button type="button" className="text-button" disabled={tools.busy || readingTask !== null}
-              onClick={() => void changeSkip(task)}>{skipped ? "Восстановить задание" : "Пропустить"}</button></div>}
           {task.gap_reason && <p className="task-reason">Причина: {task.gap_reason}</p>}
-          {response && <p className="response-meta">Версия {response.version} · {response.size_bytes.toLocaleString("ru-RU")} байт · SHA-256 {response.sha256.slice(0, 12)}… · {new Date(response.created_at).toLocaleString("ru-RU")}</p>}
+          </>}
         </li>;
       })}
     </ul>}
+    {tasks.some((task) => task.status === "SKIPPED_WITH_REASON" || task.skip_history?.length || task.cancelled_responses?.length) &&
+      <details className="research-prompts">
+        <summary>История заданий</summary>
+        <ul>{tasks.flatMap((task) => [
+          ...(task.skip_history?.length ? task.skip_history : task.status === "SKIPPED_WITH_REASON" ? [{
+            provider_id: task.provider_id ?? "", phase: task.phase, reason: task.gap_reason ?? "",
+            skipped_at: task.updated_at,
+          }] : []).map((skip, index) => <li key={`${task.task_id}-skip-${index}`}>
+            {providerById(skip.provider_id)?.label ?? skip.provider_id} · {phaseLabels[skip.phase]} · {new Date(skip.skipped_at).toLocaleString("ru-RU")} · {skip.reason}
+          </li>),
+          ...(task.cancelled_responses ?? []).map(({ response, cancelled_at }) =>
+            <li key={`${response.result_id}-cancel-${response.version}`}>
+              {providerById(task.provider_id)?.label ?? task.provider_id} · {phaseLabels[task.phase]} · отменена версия {response.version} · {new Date(cancelled_at).toLocaleString("ru-RU")}
+              {tools && <button type="button" className="text-button" disabled={loading}
+                onClick={() => void viewResponse(response)}>Просмотреть отменённый ответ</button>}
+            </li>),
+        ])}</ul>
+      </details>}
     {localError && <p className="field-error" role="alert">{localError}</p>}
     {importSuccess && <div className="import-notice" role="status">{importSuccess}</div>}
     {importError && <div className="import-notice import-error" role="alert">{importError}</div>}
     {prompt && <TextDialog title={`Задание · ${providerById(prompt.task.provider_id)?.label ?? prompt.task.provider_id} · v${prompt.version} · SHA-256 ${prompt.sha256.slice(0, 12)}…`} text={prompt.text} onClose={() => setPrompt(null)} />}
-    {viewing && <TextDialog title={`Сохранённый ответ · версия ${viewing.response.version}`} text={viewing.text} onClose={() => setViewing(null)} />}
+    {viewing && <TextDialog title={`Сохранённый ответ · версия ${viewing.response.version}`} text={viewing.text} onClose={() => setViewing(null)}
+      metadata={`${viewing.response.size_bytes.toLocaleString("ru-RU")} байт · SHA-256 ${viewing.response.sha256} · ${new Date(viewing.response.created_at).toLocaleString("ru-RU")}`} />}
     {s1PartView && <TextDialog title={`Пакет S1 · часть ${s1PartView.index + 1}/${s1Package?.part_count ?? "?"}`} text={s1PartView.text} onClose={() => setS1PartView(null)} />}
     {reviewPartView && <TextDialog title={`${providerById(reviewPartView.package.provider_id)?.label ?? reviewPartView.package.provider_id} · часть ${reviewPartView.index + 1}/${reviewPartView.package.part_count}`} text={reviewPartView.text} onClose={() => setReviewPartView(null)} />}
     {s2PartView && <TextDialog title={`Пакет S2 · часть ${s2PartView.index + 1}/${s2Package?.part_count ?? "?"}`} text={s2PartView.text} onClose={() => setS2PartView(null)} />}
   </section>;
 }
 
-function TextDialog({ title, text, onClose }: { title: string; text: string; onClose: () => void }) {
+function TextDialog({ title, text, metadata, onClose }: { title: string; text: string; metadata?: string; onClose: () => void }) {
   const dialogRef = useDialogFocus(onClose);
   return <div className="dialog-backdrop" role="presentation"><section ref={dialogRef} tabIndex={-1} className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="text-dialog-title">
     <div className="dialog-heading"><h2 id="text-dialog-title">{title}</h2><button type="button" className="icon-button" onClick={onClose} aria-label="Закрыть">×</button></div>
+    {metadata && <p className="response-meta">{metadata}</p>}
     <pre className="text-viewer">{text}</pre>
   </section></div>;
 }
@@ -655,16 +707,6 @@ export function SessionOverview({ session, tasks, syncing, tools, onUpdateIntake
       : <ResearchPrompts question={session.question} perplexityPrompt={session.perplexity_prompt} />}
     <PhaseTimeline phase={session.phase} />
     <TaskList key={session.session_id} tasks={tasks} phase={session.phase} tools={tools} active={session.status === "ACTIVE"} />
-    {tasks.some((task) => task.status === "SKIPPED_WITH_REASON" || task.skip_history?.length) &&
-      <details className="research-prompts">
-        <summary>История пропусков</summary>
-        <ul>{tasks.flatMap((task) => (task.skip_history?.length ? task.skip_history : task.status === "SKIPPED_WITH_REASON" ? [{
-          provider_id: task.provider_id ?? "", phase: task.phase, reason: task.gap_reason ?? "",
-          skipped_at: task.updated_at, manual: true,
-        }] : []).map((skip, index) => <li key={`${task.task_id}-${index}`}>
-          {providerById(skip.provider_id)?.label ?? skip.provider_id} · {phaseLabels[skip.phase]} · {new Date(skip.skipped_at).toLocaleString("ru-RU")} · {skip.reason}
-        </li>))}</ul>
-      </details>}
     <div className="future-placeholder">
       <strong>Следующий этап</strong>
       <p>{session.phase === "S1" ? "После сохранения S1 можно создать три независимых задания: DeepSeek, Grok и Gemini." : session.phase === "S1_REVIEW" ? "После 3/3 сервер подготовит финализацию S2." : session.phase === "S2" ? "Импорт действительного S2 завершит исследование автоматически." : session.phase === "DONE" ? "S2 сохранён неизменяемой версией; история исходных материалов доступна." : "Переход выполняется только после серверной проверки полноты текущего этапа."}</p>

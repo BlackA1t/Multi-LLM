@@ -23,7 +23,7 @@ REQUIRED_OPERATIONS = {
     "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
     "response.upload.begin", "response.upload.part", "response.upload.commit",
     "response.upload.abort", "response.list", "response.chunk",
-    "task.skip", "task.restore",
+    "task.skip", "task.restore", "response.cancel",
 }
 
 
@@ -164,7 +164,7 @@ def main() -> int:
                 raise RuntimeError("Prompt chunk failed integrity validation")
 
             last_receipt = None
-            for index, task in enumerate(mandatory_tasks):
+            for index, task in enumerate([mandatory_tasks[0], *mandatory_tasks]):
                 current = success(request(process, "session.get", {"session_id": session_id}))
                 text = f"Синтетический ручной ответ {index} 🚀\r\n" * 100
                 payload = text.encode("utf-8")
@@ -191,6 +191,21 @@ def main() -> int:
                 repeated = success(request(process, "response.upload.commit", commit_args))
                 if repeated != receipt:
                     raise RuntimeError("Lost-ACK commit retry did not return the durable receipt")
+                if index == 0:
+                    cancel_args = {
+                        "session_id": session_id, "task_id": task["task_id"],
+                        "expected_revision": receipt["session_revision"],
+                        "expected_result_version": receipt["response"]["version"],
+                        "idempotency_key": str(uuid4()),
+                    }
+                    cancelled = success(request(process, "response.cancel", cancel_args))
+                    if success(request(process, "response.cancel", cancel_args)) != cancelled:
+                        raise RuntimeError("Lost-ACK cancellation retry did not return the durable receipt")
+                    active = success(request(process, "response.list", {"session_id": session_id, "task_id": task["task_id"]}))
+                    if active["items"]:
+                        raise RuntimeError("Cancelled response is still active")
+                elif index == 1 and receipt["response"]["version"] != 2:
+                    raise RuntimeError("Reimport did not append an immutable response revision")
                 last_receipt = receipt
 
             search_task = search_tasks[0]
@@ -235,6 +250,8 @@ def main() -> int:
             restored_first = next(item for item in restored_tasks if item["task_id"] == first_task["task_id"])
             if len(restored_first["skip_history"]) != 1 or not restored_first["skip_history"][0]["manual"]:
                 raise RuntimeError("Manual skip history did not survive Host restart")
+            if [entry["response"]["version"] for entry in restored_first["cancelled_responses"]] != [1]:
+                raise RuntimeError("Cancelled response history did not survive Host restart")
             if (restored_midway.get("phase") != "R0"
                     or len([item for item in restored_tasks if item.get("status") == "RECEIVED"]) != 9):
                 raise RuntimeError("Intermediate Host restart did not restore the R0 state")
@@ -390,7 +407,8 @@ def main() -> int:
     print(json.dumps({
         "status": "PASS",
         "protocol_version": 1,
-        "operations_checked": 34,
+        "operations_checked": 35,
+        "response_cancel_reimport": "PASS",
         "manual_skip_restore": "PASS",
         "tasks_created": 14,
         "initial_advance_gate": "INVALID_PHASE",

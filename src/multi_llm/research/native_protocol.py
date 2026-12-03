@@ -95,6 +95,10 @@ class TaskReasonArgs(TaskMutationArgs):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class CancelResponseArgs(TaskMutationArgs):
+    expected_result_version: StrictInt = Field(ge=1)
+
+
 class UploadBeginArgs(TaskMutationArgs):
     mode: Literal["create", "revise"]
     size_bytes: StrictInt = Field(ge=1, le=8 * 1024 * 1024)
@@ -236,7 +240,7 @@ class NativeDispatcher:
                     "session.start", "session.pause", "session.resume", "session.advance", "task.list",
                     "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
                     "response.upload.begin", "response.upload.part", "response.upload.commit",
-                    "response.upload.abort", "response.list", "response.chunk",
+                    "response.upload.abort", "response.list", "response.chunk", "response.cancel",
                     "task.skip", "task.restore", "s1.package.prepare", "s1.package.get",
                     "s1.package.part.chunk", "s1.package.part.copy",
                     "review.package.prepare", "review.package.list",
@@ -418,6 +422,12 @@ class NativeDispatcher:
                 "total_bytes": total,
                 "done": args.offset + len(chunk) >= total,
             }
+        if operation == "response.cancel":
+            args = CancelResponseArgs.model_validate(raw_args)
+            return self.service.cancel_response(
+                args.session_id, args.task_id, expected_revision=args.expected_revision,
+                expected_result_version=args.expected_result_version, idempotency_key=args.idempotency_key,
+            ).model_dump(mode="json")
         if operation == "task.restore":
             args = TaskMutationArgs.model_validate(raw_args)
             return self.service.restore_task(

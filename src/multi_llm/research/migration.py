@@ -3,7 +3,17 @@ from __future__ import annotations
 import sqlite3
 
 SCHEMA_NAME = "multi-llm-research-v2"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+CANCELLATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS response_cancellations (
+    event_id TEXT PRIMARY KEY REFERENCES session_events(event_id) ON DELETE RESTRICT,
+    result_id TEXT NOT NULL, version INTEGER NOT NULL,
+    source_type TEXT NOT NULL, reported_model TEXT,
+    UNIQUE(result_id, version),
+    FOREIGN KEY(result_id, version) REFERENCES response_revisions(result_id, version) ON DELETE RESTRICT
+);
+"""
 
 SKIP_SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_skip_details (
@@ -76,7 +86,7 @@ def migrate(connection: sqlite3.Connection) -> None:
     if not tables:
         try:
             connection.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA + SKIP_SCHEMA
-                                     + "\nUPDATE schema_identity SET version = 2;\nCOMMIT;")
+                                     + CANCELLATION_SCHEMA + "\nUPDATE schema_identity SET version = 3;\nCOMMIT;")
         except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -85,10 +95,11 @@ def migrate(connection: sqlite3.Connection) -> None:
     if "schema_identity" not in tables:
         raise RuntimeError("Legacy research database is unsupported; keep it as an archive and use research-v2.db")
     row = connection.execute("SELECT name, version FROM schema_identity").fetchone()
-    if row and tuple(row) == (SCHEMA_NAME, 1):
+    if row and row[0] == SCHEMA_NAME and row[1] in (1, 2):
         try:
-            connection.executescript("BEGIN IMMEDIATE;\n" + SKIP_SCHEMA
-                                     + "\nUPDATE schema_identity SET version = 2 WHERE version = 1;\nCOMMIT;")
+            connection.executescript("BEGIN IMMEDIATE;\n" + (SKIP_SCHEMA if row[1] == 1 else "")
+                                     + CANCELLATION_SCHEMA
+                                     + "\nUPDATE schema_identity SET version = 3 WHERE version IN (1, 2);\nCOMMIT;")
         except Exception:
             if connection.in_transaction:
                 connection.rollback()

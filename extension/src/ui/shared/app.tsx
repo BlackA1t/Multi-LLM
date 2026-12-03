@@ -26,6 +26,7 @@ export function ResearchApp({ mode }: { mode: "sidepanel" | "workspace" }) {
     onCopyPrompt: research.copyPrompt,
     onAwaiting: research.markAwaiting,
     onImport: research.importResponse,
+    onCancelResponse: research.cancelResponse,
     onLoadResponse: research.loadResponse,
     onSkip: research.skipTask,
     onRestore: research.restoreTask,
