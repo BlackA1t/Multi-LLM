@@ -221,15 +221,18 @@ export function useResearch() {
     mode: "create" | "revise",
     expectedResultVersion?: number,
     reportedModel?: string,
+    source: "web_manual" | "clipboard_manual" = "web_manual",
   ) => {
-    if (!session) throw new Error("No active session");
-    const fingerprint = JSON.stringify([session.session_id, task.task_id, text, mode, expectedResultVersion, reportedModel]);
+    if (!session || selectedId.current !== task.session_id || session.session_id !== task.session_id) {
+      throw new Error("No matching active session");
+    }
+    const fingerprint = JSON.stringify([session.session_id, task.task_id, text, mode, expectedResultVersion, reportedModel, source]);
     if (pendingImport.current?.fingerprint !== fingerprint) {
       pendingImport.current = { fingerprint, key: crypto.randomUUID() };
     }
     try {
       const receipt = await taskAction(() => controller.importResponse(
-        session, task, text, mode, pendingImport.current!.key, expectedResultVersion, reportedModel,
+        session, task, text, mode, pendingImport.current!.key, expectedResultVersion, reportedModel, source,
       ));
       pendingImport.current = null;
       return receipt;
@@ -274,6 +277,7 @@ export function useResearch() {
     loadResponse: (response: ResponseMetadata) => session ? controller.responseText(session.session_id, response) : Promise.reject(new Error("No session")),
     markUnavailable: (taskId: string, reason: string) => session ? taskAction(() => controller.markUnavailable(session, taskId, reason)) : Promise.reject(new Error("No session")),
     skipTask: (taskId: string, reason: string) => session ? taskAction(() => controller.skip(session, taskId, reason)) : Promise.reject(new Error("No session")),
+    restoreTask: (taskId: string) => session ? taskAction(() => controller.restore(session, taskId)) : Promise.reject(new Error("No session")),
     reassignTask: (taskId: string, providerId: string) => session ? taskAction(() => controller.reassign(session, taskId, providerId)) : Promise.reject(new Error("No session")),
     prepareS1: () => session ? taskAction(() => controller.prepareS1(session)) : Promise.reject(new Error("No session")),
     loadS1Package: () => session ? controller.s1Package(session.session_id) : Promise.reject(new Error("No session")),

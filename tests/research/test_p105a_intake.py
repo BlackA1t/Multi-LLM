@@ -98,7 +98,7 @@ def test_missing_r0_cannot_be_reported_as_full_and_equal_answers_remain_distinct
     assert first.response.sha256 == second.response.sha256
     assert first.response.result_id != second.response.result_id
     assert first.response.task_id != second.response.task_id
-    with pytest.raises(ResearchDomainError, match="requires eight"):
+    with pytest.raises(ResearchDomainError, match="explicitly skipped"):
         service.advance(
             started.session_id, expected_revision=service.get(started.session_id).revision,
             idempotency_key="too-early",

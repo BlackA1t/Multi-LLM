@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "Локальное управление исследовательскими сессиями Multi-LLM.",
   "permissions": ["sidePanel", "nativeMessaging", "storage"],
+  "optional_permissions": ["clipboardRead"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

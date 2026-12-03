@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 
 import type { ConnectionState, Phase, ResearchSession, ResearchTask, ResponseMetadata, ReviewerPackageMetadata, S1PackageMetadata, S2PackageMetadata, SessionSummary } from "../../native/contracts";
 import { openOfficialProvider, PROVIDERS, providerById } from "../../state/provider-catalog";
+import { UiBridgeError } from "../../state/session-controller";
 import { ArrowIcon, HistoryIcon, PlusIcon, RefreshIcon, StatusIcon, WorkspaceIcon } from "./icons";
 
 const PHASES: Array<{ phase: Phase; label: string }> = [
@@ -208,10 +209,11 @@ export interface TaskTools {
   onLoadPrompt: (taskId: string) => Promise<{ text: string; version: number; sha256: string }>;
   onCopyPrompt: (taskId: string) => Promise<unknown>;
   onAwaiting: (taskId: string) => Promise<unknown>;
-  onImport: (task: ResearchTask, text: string, mode: "create" | "revise", version?: number, model?: string) => Promise<unknown>;
+  onImport: (task: ResearchTask, text: string, mode: "create" | "revise", version?: number, model?: string, source?: "web_manual" | "clipboard_manual") => Promise<unknown>;
   onLoadResponse: (response: ResponseMetadata) => Promise<string>;
   onUnavailable: (taskId: string, reason: string) => Promise<unknown>;
   onSkip: (taskId: string, reason: string) => Promise<unknown>;
+  onRestore: (taskId: string) => Promise<unknown>;
   onReassign: (taskId: string, providerId: string) => Promise<unknown>;
   onPrepareS1: () => Promise<unknown>;
   onLoadS1Package: () => Promise<S1PackageMetadata>;
@@ -227,7 +229,7 @@ export interface TaskTools {
   onLoadS2Part: (packageId: string, partIndex: number, sizeBytes: number) => Promise<string>;
 }
 
-export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase: Phase; tools?: TaskTools }) {
+export function TaskList({ tasks, phase, tools, active = true }: { tasks: ResearchTask[]; phase: Phase; tools?: TaskTools; active?: boolean }) {
   const phaseTasks = phase === "DONE"
     ? tasks.filter((task) => task.kind === "S2_SYNTHESIS" && task.status !== "STALE")
     : tasks.filter((task) => task.phase === phase);
@@ -241,7 +243,11 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
   const mandatoryR0 = current.filter((task) => task.kind === "R0_RESPONSE");
   const receivedR0 = mandatoryR0.filter((task) => task.status === "RECEIVED").length;
   const [prompt, setPrompt] = useState<{ task: ResearchTask; text: string; version: number; sha256: string } | null>(null);
-  const [importTask, setImportTask] = useState<ResearchTask | null>(null);
+  const [importDraft, setImportDraft] = useState<{
+    task: ResearchTask; current?: ResponseMetadata; clipboardText?: string;
+  } | null>(null);
+  const importLock = useRef(false);
+  const [readingTask, setReadingTask] = useState<string | null>(null);
   const [viewing, setViewing] = useState<{ response: ResponseMetadata; text: string } | null>(null);
   const [actionTask, setActionTask] = useState<ResearchTask | null>(null);
   const [s1Package, setS1Package] = useState<S1PackageMetadata | null>(null);
@@ -261,6 +267,64 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
     const timeout = window.setTimeout(() => setImportSuccess(""), 4000);
     return () => window.clearTimeout(timeout);
   }, [importSuccess]);
+  const saveImport: TaskTools["onImport"] = async (...args) => {
+    if (!tools) return;
+    await tools.onImport(...args);
+    setImportSuccess(args[2] === "revise" ? "Новая редакция сохранена." : "Ответ сохранён.");
+  };
+  const importClipboard = async (task: ResearchTask, current?: ResponseMetadata) => {
+    if (!tools || tools.busy || importLock.current) return;
+    importLock.current = true;
+    setReadingTask(task.task_id);
+    setImportSuccess("");
+    setLocalError("");
+    try {
+      let text: string;
+      try {
+        const allowed = await chrome.permissions.request({ permissions: ["clipboardRead"] });
+        if (!allowed) throw new Error("Clipboard permission denied");
+        text = await navigator.clipboard.readText();
+      } catch {
+        setLocalError("Нет доступа к буферу обмена. Выберите «Вставить вручную».");
+        return;
+      }
+      if (!text.trim()) {
+        setLocalError("В буфере обмена нет текста. Скопируйте ответ или выберите «Вставить вручную».");
+        return;
+      }
+      if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+        setLocalError("Текст превышает лимит 8 МиБ.");
+        return;
+      }
+      try {
+        await saveImport(task, text, current ? "revise" : "create", current?.version, "", "clipboard_manual");
+      } catch (error) {
+        if (error instanceof UiBridgeError && ["CLIPBOARD_PROMPT", "DUPLICATE_RESPONSE"].includes(error.detail.code)) {
+          setLocalError(error.detail.message);
+        } else {
+          setLocalError("Сохранение не подтверждено. Текст оставлен в форме для повторной попытки.");
+          setImportDraft({ task, current, clipboardText: text });
+        }
+      }
+    } finally {
+      importLock.current = false;
+      setReadingTask(null);
+    }
+  };
+  const importActions = (task: ResearchTask, current: ResponseMetadata | undefined, label: string, disabled = false) => <>
+    <button type="button" className="primary-button compact-button" disabled={disabled || tools?.busy || readingTask !== null}
+      onClick={() => void importClipboard(task, current)}>{readingTask === task.task_id ? "Импорт…" : label}</button>
+    <button type="button" className="text-button" disabled={disabled || tools?.busy || readingTask !== null}
+      onClick={() => { setLocalError(""); setImportSuccess(""); setImportDraft({ task, current }); }}>Вставить вручную</button>
+  </>;
+  const changeSkip = async (task: ResearchTask) => {
+    if (!tools || tools.busy || importLock.current) return;
+    setLocalError("");
+    try {
+      if (task.status === "SKIPPED_WITH_REASON") await tools.onRestore(task.task_id);
+      else await tools.onSkip(task.task_id, "Пропущено пользователем");
+    } catch { setLocalError("Не удалось изменить задание. Обновите сессию и повторите."); }
+  };
   const openPrompt = async (task: ResearchTask) => {
     if (!tools) return;
     setLoading(true); setLocalError("");
@@ -382,6 +446,10 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
     finally { setLoading(false); }
   };
   const receivedReviews = current.filter((task) => task.status === "RECEIVED").length;
+  const progressTasks = phase === "R0" ? mandatoryR0 : current;
+  const progressTotal = phase === "R0" ? 8 : 3;
+  const progressReceived = phase === "R0" ? receivedR0 : receivedReviews;
+  const progressSkipped = progressTasks.filter((task) => task.status === "SKIPPED_WITH_REASON").length;
   const s1Task = tasks.find((task) => task.kind === "S1_SYNTHESIS");
   const s1Response = s1Task && tools?.responses.find((item) => item.task_id === s1Task.task_id);
   return <section className="task-section">
@@ -389,17 +457,21 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
       <p className="eyebrow">Задания этапа</p>
       <h3>{phase === "R0" ? `Прогресс R0: ${receivedR0}/8` : phase === "S1" ? "ChatGPT Plus — первый синтез S1" : phase === "S1_REVIEW" ? `Независимая проверка S1: ${receivedReviews}/3` : phase === "S2" ? "Финализация ChatGPT S2" : phase === "DONE" ? "Итоговый отчёт S2" : current.length ? `${current.length} задач` : "Задач пока нет"}</h3>
     </div>
+    {(phase === "R0" || phase === "S1_REVIEW") && <p className="action-help" role="status">
+      Обработано: {progressReceived + progressSkipped}/{progressTotal} · Получено: {progressReceived} · Пропущено: {progressSkipped} · Ожидается: {progressTotal - progressReceived - progressSkipped}
+    </p>}
     {phase === "S1" && !current.some((task) => task.kind === "S1_SYNTHESIS") && tools &&
       <button type="button" className="primary-button" disabled={tools.busy || loading} onClick={() => void tools.onPrepareS1()}>Подготовить пакет S1</button>}
     {phase === "S1_REVIEW" && tools && <div className="task-actions review-stage-actions">
       <button type="button" className="secondary-button" disabled={tools.busy || loading} onClick={() => void loadReviewPackages()}>{reviewPackages.length ? "Обновить пакеты" : "Показать пакеты"}</button>
       {(reviewPackages.length === 0 || reviewPackages.some((item) => item.stale)) && <button type="button" className="primary-button compact-button" disabled={tools.busy || loading} onClick={() => void prepareReviewers()}>Подготовить для текущей S1</button>}
-      {s1Task && s1Response && <><button type="button" className="text-button" disabled={loading} onClick={() => void viewResponse(s1Response)}>Просмотреть S1</button><button type="button" className="text-button" disabled={tools.busy} onClick={() => setImportTask(s1Task)}>Новая редакция S1</button></>}
+      {s1Task && s1Response && <><button type="button" className="text-button" disabled={loading} onClick={() => void viewResponse(s1Response)}>Просмотреть S1</button>{importActions(s1Task, s1Response, "Новая редакция S1", !active)}</>}
     </div>}
     {phase === "S1_REVIEW" && reviewPackages.some((item) => item.stale) && <p className="field-error" role="alert">S1 изменилась. Старые пакеты и рецензии сохранены, но не считаются актуальной проверкой. Подготовьте новый набор 0/3.</p>}
     {current.length > 0 && <ul className="task-list">
       {current.map((task) => {
         const response = tools?.responses.find((item) => item.task_id === task.task_id);
+        const skipped = task.status === "SKIPPED_WITH_REASON";
         return <li key={task.task_id} className="task-card">
           <span className="task-index">{task.ordinal + 1}</span>
           <div className="task-identity"><strong>{providerById(task.provider_id)?.label || task.provider_id || "Локальная операция"}</strong><span>{task.kind === "SEARCH_EVIDENCE" ? "Отдельный поиск · не входит в R0" : task.kind === "S1_SYNTHESIS" ? "Первый аналитический синтез" : task.role}</span></div>
@@ -408,16 +480,16 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
             <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void openPrompt(task)}>Задание</button>
             <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void copyPrompt(task)}>Копировать</button>
             {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть сайт</button>}
-            {!response && !["SKIPPED_WITH_REASON"].includes(task.status) && <button type="button" className="primary-button compact-button" disabled={tools.busy} onClick={() => setImportTask(task)}>Импорт ответа</button>}
-            {response && <><button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть</button><button type="button" className="text-button" disabled={tools.busy} onClick={() => setImportTask(task)}>Новая редакция</button></>}
-            {!response && <button type="button" className="text-button danger-text" disabled={tools.busy} onClick={() => setActionTask(task)}>Недоступно / замена</button>}
+            {!skipped && importActions(task, response, response ? "Новая редакция" : "Импорт ответа", !active)}
+            {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть</button>}
+            {!response && !skipped && <button type="button" className="text-button danger-text" disabled={!active || tools.busy} onClick={() => setActionTask(task)}>Недоступно / замена</button>}
           </div>}
           {tools && task.kind === "S1_SYNTHESIS" && <>
             <div className="task-actions">
               <button type="button" className="secondary-button" disabled={loading || tools.busy} onClick={() => void loadS1Package()}>{s1Package ? "Обновить манифест" : "Показать пакет S1"}</button>
               <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат ChatGPT</button>
-              {!response && <button type="button" className="primary-button compact-button" disabled={tools.busy} onClick={() => setImportTask(task)}>Импортировать S1</button>}
-              {response && <><button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S1</button><button type="button" className="text-button" disabled={tools.busy} onClick={() => setImportTask(task)}>Новая редакция S1</button></>}
+              {importActions(task, response, response ? "Новая редакция S1" : "Импортировать S1", !active || Boolean(s1Package?.stale))}
+              {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S1</button>}
             </div>
             {s1Package && <section className="s1-package" aria-label="Части пакета S1">
               <p role="status">Скопировано частей: {copiedParts.size}/{s1Package.part_count}</p>
@@ -439,8 +511,8 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
             return <>
               <div className="task-actions">
                 {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат</button>}
-                {!response && <button type="button" className="primary-button compact-button" disabled={tools.busy || !pkg || pkg.stale} onClick={() => setImportTask(task)}>Импортировать рецензию</button>}
-                {response && <><button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть рецензию</button><button type="button" className="text-button" disabled={tools.busy || !pkg || pkg.stale} onClick={() => setImportTask(task)}>Новая редакция</button></>}
+                {!skipped && importActions(task, response, response ? "Новая редакция" : "Импортировать рецензию", !active || !pkg || pkg.stale)}
+                {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть рецензию</button>}
               </div>
               {pkg ? <section className="s1-package" aria-label={`Пакет рецензента ${task.provider_id}`}>
                 <p role="status">Скопировано частей: {copied.size}/{pkg.part_count}</p>
@@ -463,12 +535,12 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
               {phase === "S2" && (!s2Package || s2Package.stale) && <button type="button" className="primary-button compact-button" disabled={loading || tools.busy} onClick={() => void loadS2Package(true)}>Подготовить актуальный пакет</button>}
               {phase === "S2" && s2Package?.stale && <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void prepareReviewers()}>Новые рецензии для изменённой S1</button>}
               {phase === "S2" && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат ChatGPT</button>}
-              {!response && phase === "S2" && <button type="button" className="primary-button compact-button" disabled={tools.busy || !s2Package || s2Package.stale} onClick={() => setImportTask(task)}>Импортировать S2</button>}
-              {response && <><button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S2</button><button type="button" className="text-button" disabled={tools.busy} onClick={() => setImportTask(task)}>Новая редакция S2</button></>}
+              {(response || phase === "S2") && importActions(task, response, response ? "Новая редакция S2" : "Импортировать S2", !response && (!active || !s2Package || s2Package.stale))}
+              {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S2</button>}
             </div>
             {s2Package && <section className="s1-package" aria-label="Части пакета S2">
               <p role="status">Скопировано частей: {s2CopiedParts.size}/{s2Package.part_count}</p>
-              <p className="response-meta">S1 v{s2Package.s1_result_version} · 3/3 рецензий · {s2Package.r0_complete ? "Полный R0 8/8" : "Частичный R0"} · {s2Package.total_bytes.toLocaleString("ru-RU")} байт · SHA-256 {s2Package.package_sha256.slice(0, 12)}…</p>
+              <p className="response-meta">S1 v{s2Package.s1_result_version} · {s2Package.reviews.length}/3 рецензий · {s2Package.r0_complete ? "Полный R0 8/8" : "Частичный R0"} · {s2Package.total_bytes.toLocaleString("ru-RU")} байт · SHA-256 {s2Package.package_sha256.slice(0, 12)}…</p>
               {s2Package.context_warning && <p className="field-error" role="alert">Большой контекст: деление на части не гарантирует, что ChatGPT вместит и обработает весь пакет. Проверьте объём до отправки.</p>}
               {s2Package.stale && <p className="field-error" role="alert">Пакет устарел: версия S1 или одной из рецензий изменилась. Отправка заблокирована.</p>}
               <ol className="s1-part-list">
@@ -481,6 +553,10 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
               <p className="action-help">Передайте все части по порядку в один новый чат ChatGPT Plus. Финализация начинается только после последней части.</p>
             </section>}
           </>}
+          {tools && active && ["R0_RESPONSE", "SEARCH_EVIDENCE", "S1_REVIEW"].includes(task.kind)
+            && ["PENDING", "PROMPT_READY", "AWAITING_USER", "UNAVAILABLE", "FAILED", "SKIPPED_WITH_REASON"].includes(task.status)
+            && <div className="task-actions"><button type="button" className="text-button" disabled={tools.busy || readingTask !== null}
+              onClick={() => void changeSkip(task)}>{skipped ? "Восстановить задание" : "Пропустить"}</button></div>}
           {task.gap_reason && <p className="task-reason">Причина: {task.gap_reason}</p>}
           {response && <p className="response-meta">Версия {response.version} · {response.size_bytes.toLocaleString("ru-RU")} байт · SHA-256 {response.sha256.slice(0, 12)}… · {new Date(response.created_at).toLocaleString("ru-RU")}</p>}
         </li>;
@@ -493,14 +569,10 @@ export function TaskList({ tasks, phase, tools }: { tasks: ResearchTask[]; phase
     {s1PartView && <TextDialog title={`Пакет S1 · часть ${s1PartView.index + 1}/${s1Package?.part_count ?? "?"}`} text={s1PartView.text} onClose={() => setS1PartView(null)} />}
     {reviewPartView && <TextDialog title={`${providerById(reviewPartView.package.provider_id)?.label ?? reviewPartView.package.provider_id} · часть ${reviewPartView.index + 1}/${reviewPartView.package.part_count}`} text={reviewPartView.text} onClose={() => setReviewPartView(null)} />}
     {s2PartView && <TextDialog title={`Пакет S2 · часть ${s2PartView.index + 1}/${s2Package?.part_count ?? "?"}`} text={s2PartView.text} onClose={() => setS2PartView(null)} />}
-    {importTask && tools && <ResponseImportDialog
-      task={importTask}
-      current={tools.responses.find((item) => item.task_id === importTask.task_id)}
-      onSave={async (...args) => {
-        await tools.onImport(...args);
-        setImportSuccess(args[2] === "revise" ? "Новая редакция сохранена." : "Ответ сохранён.");
-      }}
-      onClose={() => setImportTask(null)}
+    {importDraft && tools && <ResponseImportDialog
+      {...importDraft}
+      onSave={saveImport}
+      onClose={() => setImportDraft(null)}
     />}
     {actionTask && tools && <TaskRecoveryDialog task={actionTask} tasks={current} tools={tools} onClose={() => setActionTask(null)} />}
   </section>;
@@ -514,19 +586,22 @@ function TextDialog({ title, text, onClose }: { title: string; text: string; onC
   </section></div>;
 }
 
-function ResponseImportDialog({ task, current, onSave, onClose }: {
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+function ResponseImportDialog({ task, current, clipboardText, onSave, onClose }: {
   task: ResearchTask;
   current?: ResponseMetadata;
+  clipboardText?: string;
   onSave: TaskTools["onImport"];
   onClose: () => void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(clipboardText ?? "");
   const [model, setModel] = useState("");
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [error, setError] = useState("");
   const bytes = new TextEncoder().encode(text).byteLength;
-  const valid = Boolean(text.trim()) && bytes <= 8 * 1024 * 1024;
+  const valid = Boolean(text.trim()) && bytes <= MAX_RESPONSE_BYTES;
   const providerLabel = providerById(task.provider_id)?.label ?? task.provider_id ?? "Не указан";
   const requestClose = () => {
     if (!savingRef.current && (!text || window.confirm("Неподтверждённый текст не сохранён. Закрыть форму?"))) onClose();
@@ -537,7 +612,11 @@ function ResponseImportDialog({ task, current, onSave, onClose }: {
     savingRef.current = true;
     setSaving(true); setError("");
     try {
-      await onSave(task, text, current ? "revise" : "create", current?.version, model);
+      if (clipboardText === text) {
+        await onSave(task, text, current ? "revise" : "create", current?.version, model, "clipboard_manual");
+      } else {
+        await onSave(task, text, current ? "revise" : "create", current?.version, model);
+      }
       onClose();
     } catch { setError("Ответ не сохранён. Текст оставлен в форме; восстановите соединение и повторите подтверждение."); }
     finally { savingRef.current = false; setSaving(false); }
@@ -654,7 +733,17 @@ export function SessionOverview({ session, tasks, syncing, tools, onUpdateIntake
       ? <DraftIntakeEditor session={session} busy={tools?.busy ?? false} onSave={onUpdateIntake} />
       : <ResearchPrompts question={session.question} perplexityPrompt={session.perplexity_prompt} />}
     <PhaseTimeline phase={session.phase} />
-    <TaskList tasks={tasks} phase={session.phase} tools={tools} />
+    <TaskList key={session.session_id} tasks={tasks} phase={session.phase} tools={tools} active={session.status === "ACTIVE"} />
+    {tasks.some((task) => task.status === "SKIPPED_WITH_REASON" || task.skip_history?.length) &&
+      <details className="research-prompts">
+        <summary>История пропусков</summary>
+        <ul>{tasks.flatMap((task) => (task.skip_history?.length ? task.skip_history : task.status === "SKIPPED_WITH_REASON" ? [{
+          provider_id: task.provider_id ?? "", phase: task.phase, reason: task.gap_reason ?? "",
+          skipped_at: task.updated_at, manual: true,
+        }] : []).map((skip, index) => <li key={`${task.task_id}-${index}`}>
+          {providerById(skip.provider_id)?.label ?? skip.provider_id} · {phaseLabels[skip.phase]} · {new Date(skip.skipped_at).toLocaleString("ru-RU")} · {skip.reason}
+        </li>))}</ul>
+      </details>}
     <div className="future-placeholder">
       <strong>Следующий этап</strong>
       <p>{session.phase === "S1" ? "После сохранения S1 можно создать три независимых задания: DeepSeek, Grok и Gemini." : session.phase === "S1_REVIEW" ? "После 3/3 сервер подготовит финализацию S2." : session.phase === "S2" ? "Импорт действительного S2 завершит исследование автоматически." : session.phase === "DONE" ? "S2 сохранён неизменяемой версией; история исходных материалов доступна." : "Переход выполняется только после серверной проверки полноты текущего этапа."}</p>
@@ -672,15 +761,14 @@ export function SessionActions({ session, tasks, busy, onStart, onPause, onResum
   onRefresh: () => void;
   onAdvance: (gapReason?: string) => void;
 }) {
-  const currentTasks = tasks.filter((task) => task.phase === session.phase);
+  const currentTasks = tasks.filter((task) => task.phase === session.phase && task.status !== "STALE");
   const gateTasks = session.phase === "R0"
     ? currentTasks.filter((task) => task.kind === "R0_RESPONSE")
     : currentTasks;
   const received = gateTasks.filter((task) => task.status === "RECEIVED").length;
   const skipped = gateTasks.filter((task) => task.status === "SKIPPED_WITH_REASON").length;
-  const needsGapReason = session.phase === "R0" && received === 7 && skipped === 1;
-  const [transitionReason, setTransitionReason] = useState("");
-  const canAdvance = session.status === "ACTIVE" && !["DRAFT", "S2", "DONE"].includes(session.phase);
+  const expected = session.phase === "R0" ? 8 : session.phase === "S1_REVIEW" ? 3 : 1;
+  const canAdvance = session.status === "ACTIVE" && received > 0 && received + skipped === expected;
   return <aside className="panel-card action-panel" aria-label="Действия сессии">
     <div className="section-heading compact"><p className="eyebrow">Управление</p><h2>Доступные действия</h2></div>
     {session.phase === "DRAFT" && session.status === "ACTIVE" &&
@@ -691,12 +779,9 @@ export function SessionActions({ session, tasks, busy, onStart, onPause, onResum
       <button className="primary-button full-width" type="button" onClick={onResume} disabled={busy}>Возобновить</button>}
     <button className="secondary-button full-width" type="button" onClick={onRefresh} disabled={busy}><RefreshIcon />Обновить</button>
     {session.phase !== "DRAFT" && session.phase !== "S2" && session.phase !== "DONE" && <>
-      {needsGapReason && <><label htmlFor="transition-gap-reason">Причина перехода с пропуском</label><textarea id="transition-gap-reason" rows={3} value={transitionReason} onChange={(event) => setTransitionReason(event.target.value)} disabled={busy} /></>}
-      <button className="secondary-button full-width" type="button" onClick={() => onAdvance(transitionReason)} disabled={busy || !canAdvance || (needsGapReason && !transitionReason.trim())}>Следующий этап <ArrowIcon /></button>
-      <p className="action-help">Получено: {received} из {gateTasks.length}. Итоговое решение о переходе принимает Python Host.</p>
+      <button className="secondary-button full-width" type="button" onClick={() => onAdvance()} disabled={busy || !canAdvance}>Следующий этап <ArrowIcon /></button>
     </>}
     {session.phase === "S1" && <p className="action-help">После получения S1 сервер создаст ровно три независимых reviewer package.</p>}
-    {session.phase === "S1_REVIEW" && <p className="action-help">Получено актуальных рецензий: {received} из 3. После 3/3 переход создаст ровно одно задание ChatGPT S2.</p>}
     {session.phase === "S2" && <p className="action-help">Передайте пакет вручную и импортируйте итог. Успешный импорт автоматически завершит исследование.</p>}
   </aside>;
 }

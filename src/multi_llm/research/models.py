@@ -86,6 +86,14 @@ class SessionSummary(BaseModel):
     updated_at: datetime
 
 
+class TaskSkipRecord(BaseModel):
+    provider_id: str
+    phase: Phase
+    reason: str
+    skipped_at: datetime
+    manual: bool = True
+
+
 class ResearchTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -102,6 +110,7 @@ class ResearchTask(BaseModel):
     revision: int = Field(default=0, ge=0)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+    skip_history: list[TaskSkipRecord] = Field(default_factory=list)
 
 
 class PromptArtifact(BaseModel):
@@ -267,6 +276,14 @@ class S2ReviewReference(BaseModel):
     reviewer_package_id: UUID
 
 
+class S2SkippedReview(BaseModel):
+    ordinal: int
+    provider_id: str
+    task_id: UUID
+    reason: str
+    skipped_at: datetime
+
+
 class S2PackageMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
     package_id: UUID
@@ -284,6 +301,7 @@ class S2PackageMetadata(BaseModel):
     stale: bool = False
     context_warning: bool = False
     reviews: list[S2ReviewReference]
+    skipped_reviews: list[S2SkippedReview] = Field(default_factory=list)
     inputs: list[S1InputReference]
     parts: list[S1PackagePartMetadata]
     created_at: datetime

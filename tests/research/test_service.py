@@ -83,11 +83,6 @@ def test_seven_response_gap_is_recorded_and_finishes_with_gaps(tmp_path):
         expected_revision=service.get(session.session_id).revision, idempotency_key="skipped",
         gap_reason="provider unavailable",
     )
-    with pytest.raises(ResearchDomainError):
-        service.advance(
-            session.session_id, expected_revision=service.get(session.session_id).revision,
-            idempotency_key="no-gap",
-        )
     advanced = service.advance(
         session.session_id, expected_revision=service.get(session.session_id).revision,
         idempotency_key="with-gap", gap_reason="provider unavailable",

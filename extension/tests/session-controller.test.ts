@@ -90,7 +90,7 @@ describe("SessionController", () => {
         error: { code: "DISCONNECTED", message: "lost ACK", retryable: true },
         connectionState: "DISCONNECTED",
       });
-    await expect(controller.importResponse(active, task, text, "create", "same-key")).rejects.toMatchObject({
+    await expect(controller.importResponse(active, task, text, "create", "same-key", undefined, "", "clipboard_manual")).rejects.toMatchObject({
       detail: { code: "DISCONNECTED" },
     });
 
@@ -100,7 +100,7 @@ describe("SessionController", () => {
         result_id: "523e4567-e89b-42d3-a456-426614174000",
         task_id: task.task_id,
         version: 1,
-        source_type: "web_manual",
+        source_type: "clipboard_manual",
         reported_model: null,
         size_bytes: new TextEncoder().encode(text).byteLength,
         sha256: "b".repeat(64),
@@ -110,7 +110,8 @@ describe("SessionController", () => {
       session_revision: 5,
     };
     sendMessage.mockResolvedValueOnce({ ok: true, result: receipt, connectionState: "CONNECTED" });
-    await expect(controller.importResponse(active, task, text, "create", "same-key")).resolves.toEqual(receipt);
+    await expect(controller.importResponse({ ...active, revision: 5 }, task, text, "create", "same-key",
+      undefined, "", "clipboard_manual")).resolves.toEqual(receipt);
 
     const operations = sendMessage.mock.calls.map(([message]) => message.op);
     expect(operations).toEqual([
@@ -119,6 +120,6 @@ describe("SessionController", () => {
     ]);
     const commits = sendMessage.mock.calls.filter(([message]) => message.op === "response.upload.commit");
     expect(commits[0][0].args.idempotency_key).toBe("same-key");
-    expect(commits[1][0].args.idempotency_key).toBe("same-key");
+    expect(commits[1][0].args).toEqual(commits[0][0].args);
   });
 });

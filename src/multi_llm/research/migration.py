@@ -3,7 +3,27 @@ from __future__ import annotations
 import sqlite3
 
 SCHEMA_NAME = "multi-llm-research-v2"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+SKIP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_skip_details (
+    event_id TEXT PRIMARY KEY REFERENCES session_events(event_id) ON DELETE RESTRICT,
+    provider_id TEXT NOT NULL, phase TEXT NOT NULL, reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS s2_package_skips (
+    package_id TEXT NOT NULL REFERENCES s2_packages(package_id) ON DELETE RESTRICT,
+    ordinal INTEGER NOT NULL, provider_id TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES research_tasks(task_id) ON DELETE RESTRICT,
+    reason TEXT NOT NULL, skipped_at TEXT NOT NULL,
+    PRIMARY KEY(package_id, ordinal)
+);
+INSERT OR IGNORE INTO task_skip_details (event_id, provider_id, phase, reason)
+SELECT e.event_id, t.provider_id, t.phase, t.gap_reason
+FROM research_tasks t JOIN session_events e ON
+    e.session_id = t.session_id AND e.entity_id = t.task_id AND e.created_at = t.updated_at
+WHERE e.event_type = 'task.status_changed' AND t.status = 'SKIPPED_WITH_REASON'
+    AND t.provider_id IS NOT NULL AND t.gap_reason IS NOT NULL;
+"""
 
 BASE_SCHEMA = """
 CREATE TABLE schema_identity (name TEXT PRIMARY KEY, version INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -55,7 +75,8 @@ def migrate(connection: sqlite3.Connection) -> None:
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not tables:
         try:
-            connection.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA + "\nCOMMIT;")
+            connection.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA + SKIP_SCHEMA
+                                     + "\nUPDATE schema_identity SET version = 2;\nCOMMIT;")
         except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -64,5 +85,13 @@ def migrate(connection: sqlite3.Connection) -> None:
     if "schema_identity" not in tables:
         raise RuntimeError("Legacy research database is unsupported; keep it as an archive and use research-v2.db")
     row = connection.execute("SELECT name, version FROM schema_identity").fetchone()
-    if not row or tuple(row) != (SCHEMA_NAME, SCHEMA_VERSION):
+    if row and tuple(row) == (SCHEMA_NAME, 1):
+        try:
+            connection.executescript("BEGIN IMMEDIATE;\n" + SKIP_SCHEMA
+                                     + "\nUPDATE schema_identity SET version = 2 WHERE version = 1;\nCOMMIT;")
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+    elif not row or tuple(row) != (SCHEMA_NAME, SCHEMA_VERSION):
         raise RuntimeError("Unsupported research database schema")

@@ -44,6 +44,7 @@ const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
   onLoadResponse: vi.fn().mockResolvedValue("stored response"),
   onUnavailable: vi.fn().mockResolvedValue(undefined),
   onSkip: vi.fn().mockResolvedValue(undefined),
+  onRestore: vi.fn().mockResolvedValue(undefined),
   onReassign: vi.fn().mockResolvedValue(undefined),
   onPrepareS1: vi.fn().mockResolvedValue(undefined),
   onLoadS1Package: vi.fn().mockRejectedValue(new Error("not used")),
@@ -60,6 +61,69 @@ const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
 });
 
 describe("UI safety and feedback", () => {
+  function clipboard(user: ReturnType<typeof userEvent.setup>, value: string, permission = true) {
+    const request = vi.fn().mockResolvedValue(permission);
+    Object.defineProperty(chrome, "permissions", { configurable: true, value: { request } });
+    const read = vi.fn().mockResolvedValue(value);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: read } });
+    return { request, read, user };
+  }
+
+  it("reads only after the click and imports exact Unicode Markdown without a dialog", async () => {
+    const text = "  ## Ответ 🚀\n\n**текст**  ";
+    const { user, request, read } = clipboard(userEvent.setup(), text);
+    const tools = taskTools();
+    render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
+    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    expect(request).toHaveBeenCalledWith({ permissions: ["clipboardRead"] });
+    expect(tools.onImport).toHaveBeenCalledExactlyOnceWith(task, text, "create", undefined, "", "clipboard_manual");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Ответ сохранён.")).toBeVisible();
+  });
+
+  it.each(["empty", "denied", "unavailable"])("offers manual import when clipboard is %s", async (failure) => {
+    const { user, read } = clipboard(userEvent.setup(), " ", failure !== "denied");
+    if (failure === "unavailable") read.mockRejectedValue(new Error("not available"));
+    const tools = taskTools();
+    render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    if (failure === "denied") expect(read).not.toHaveBeenCalled();
+    expect(tools.onImport).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Вставить вручную");
+    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("keeps the clipboard response for retry and locks out repeated clicks", async () => {
+    const { user, read } = clipboard(userEvent.setup(), "Синтетический ответ");
+    let reject!: (error: Error) => void;
+    const tools = taskTools(vi.fn(() => new Promise((_resolve, fail) => { reject = fail; })));
+    render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    const busy = screen.getByRole("button", { name: "Импорт…" });
+    expect(busy).toBeDisabled();
+    fireEvent.click(busy);
+    expect(read).toHaveBeenCalledOnce();
+    expect(tools.onImport).toHaveBeenCalledOnce();
+    reject(new Error("synthetic transport error"));
+    await screen.findByRole("dialog");
+    expect(screen.getByLabelText("Текст из официального веб-чата")).toHaveValue("Синтетический ответ");
+  });
+
+  it("skips and restores without a modal and reports skipped progress", async () => {
+    const user = userEvent.setup();
+    const tools = taskTools();
+    const { rerender } = render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
+    await user.click(screen.getByRole("button", { name: "Пропустить" }));
+    expect(tools.onSkip).toHaveBeenCalledWith(task.task_id, "Пропущено пользователем");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rerender(<TaskList tasks={[{ ...task, status: "SKIPPED_WITH_REASON" }]} phase="R0" tools={tools} />);
+    expect(screen.getByText(/Обработано: 1\/8.*Пропущено: 1/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Восстановить задание" }));
+    expect(tools.onRestore).toHaveBeenCalledWith(task.task_id);
+  });
   it("renders expanded research text as text rather than HTML", async () => {
     const user = userEvent.setup();
     const { container } = render(<SessionOverview session={session} tasks={[]} syncing={false} />);
@@ -97,7 +161,7 @@ describe("UI safety and feedback", () => {
     const user = userEvent.setup();
     const onImport = vi.fn().mockResolvedValue(undefined);
     render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
     const textarea = screen.getByLabelText("Текст из официального веб-чата");
     await user.type(textarea, "Синтетический ответ");
     expect(onImport).not.toHaveBeenCalled();
@@ -108,14 +172,14 @@ describe("UI safety and feedback", () => {
     expect(onImport).toHaveBeenCalledOnce();
     expect(onImport).toHaveBeenCalledWith(task, "Синтетический ответ", "create", undefined, "");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Ответ сохранён");
+    expect(screen.getByText("Ответ сохранён.")).toBeVisible();
   });
 
   it("blocks an empty manual response", async () => {
     const user = userEvent.setup();
     const onImport = vi.fn();
     render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
     expect(screen.getByRole("button", { name: "Импортировать" })).toBeDisabled();
     expect(onImport).not.toHaveBeenCalled();
   });
@@ -124,7 +188,7 @@ describe("UI safety and feedback", () => {
     const user = userEvent.setup();
     const onImport = vi.fn().mockRejectedValue(new Error("synthetic failure"));
     render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
     const textarea = screen.getByLabelText("Текст из официального веб-чата");
     await user.type(textarea, "Ответ, который нельзя потерять");
     await user.click(screen.getByRole("button", { name: "Импортировать" }));
@@ -138,7 +202,7 @@ describe("UI safety and feedback", () => {
     let acknowledge!: () => void;
     const onImport = vi.fn(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
     render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
     await user.type(screen.getByLabelText("Текст из официального веб-чата"), "Синтетический ответ");
     const submit = screen.getByRole("button", { name: "Импортировать" });
     await user.click(submit);
@@ -159,11 +223,11 @@ describe("UI safety and feedback", () => {
       reported_model: null, created_at: session.created_at,
     }];
     render(<TaskList tasks={[{ ...task, status: "RECEIVED" }]} phase="R0" tools={tools} />);
-    await user.click(screen.getByRole("button", { name: "Новая редакция" }));
+    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
     await user.type(screen.getByLabelText("Текст из официального веб-чата"), "Исправленная версия");
     await user.click(screen.getByRole("button", { name: "Сохранить новую редакцию" }));
     expect(onImport).toHaveBeenCalledWith(expect.objectContaining({ task_id: task.task_id }), "Исправленная версия", "revise", 3, "");
-    expect(screen.getByRole("status")).toHaveTextContent("Новая редакция сохранена");
+    expect(screen.getByText("Новая редакция сохранена.")).toBeVisible();
   });
 
   it("reflects refreshed response status and R0 progress without a second confirmation", () => {
@@ -235,12 +299,12 @@ describe("UI safety and feedback", () => {
     });
     render(<TaskList tasks={[s1Task]} phase="S1" tools={tools} />);
     await user.click(screen.getByRole("button", { name: "Показать пакет S1" }));
-    expect(screen.getByRole("status")).toHaveTextContent("0/2");
+    expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
     expect(screen.getByText(/Часть 1\/2/)).toBeVisible();
     const copyButtons = screen.getAllByRole("button", { name: "Копировать" });
     await user.click(copyButtons[0]);
     expect(tools.onCopyS1Part).toHaveBeenCalledWith("423e4567-e89b-42d3-a456-426614174000", 0);
-    expect(screen.getByRole("status")).toHaveTextContent("1/2");
+    expect(screen.getByText("Скопировано частей: 1/2")).toBeVisible();
   });
 
   it("shows independent reviewer progress and sequential package copy", async () => {
@@ -276,12 +340,12 @@ describe("UI safety and feedback", () => {
     render(<TaskList tasks={[reviewer]} phase="S1_REVIEW" tools={tools} />);
     expect(screen.getByText("Независимая проверка S1: 0/3")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Показать пакеты" }));
-    expect(screen.getByRole("status")).toHaveTextContent("0/2");
+    expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
     await user.click(screen.getAllByRole("button", { name: "Копировать" })[0]);
     expect(tools.onCopyReviewerPart).toHaveBeenCalledWith(
       "523e4567-e89b-42d3-a456-426614174000", 0,
     );
-    expect(screen.getByRole("status")).toHaveTextContent("1/2");
+    expect(screen.getByText("Скопировано частей: 1/2")).toBeVisible();
   });
 
   it("shows zero current reviews immediately when completed reviewer tasks are stale", () => {
@@ -333,7 +397,8 @@ describe("UI safety and feedback", () => {
       r0_complete: false,
       stale: false,
       context_warning: true,
-      reviews: [], inputs: [],
+      reviews: [{ ordinal: 0, provider_id: "deepseek", task_id: "review", result_id: "result",
+        result_version: 1, sha256: "c".repeat(64), reviewer_package_id: "package" }], inputs: [],
       parts: [
         { part_index: 0, prompt_id: "s20", size_bytes: 500_000, sha256: "c".repeat(64) },
         { part_index: 1, prompt_id: "s21", size_bytes: 400_000, sha256: "d".repeat(64) },
@@ -342,11 +407,11 @@ describe("UI safety and feedback", () => {
     });
     render(<TaskList tasks={[s2Task]} phase="S2" tools={tools} />);
     await user.click(screen.getByRole("button", { name: "Показать пакет S2" }));
-    expect(screen.getByText(/S1 v2 · 3\/3 рецензий · Частичный R0/)).toBeVisible();
+    expect(screen.getByText(/S1 v2 · 1\/3 рецензий · Частичный R0/)).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("деление на части не гарантирует");
-    expect(screen.getByRole("status")).toHaveTextContent("0/2");
+    expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
     await user.click(screen.getAllByRole("button", { name: "Копировать" })[0]);
     expect(tools.onCopyS2Part).toHaveBeenCalledWith("823e4567-e89b-42d3-a456-426614174000", 0);
-    expect(screen.getByRole("status")).toHaveTextContent("1/2");
+    expect(screen.getByText("Скопировано частей: 1/2")).toBeVisible();
   });
 });

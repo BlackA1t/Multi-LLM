@@ -110,6 +110,7 @@ export interface ResearchTask {
   revision: number;
   created_at: string;
   updated_at: string;
+  skip_history?: { provider_id: string; phase: Phase; reason: string; skipped_at: string; manual: boolean }[];
 }
 
 export interface SessionListResult {
@@ -241,6 +242,7 @@ export interface S2ReviewReference {
 }
 
 export interface S2PackageMetadata extends Omit<S1PackageMetadata, "inputs"> {
+  skipped_reviews?: { ordinal: number; provider_id: string; task_id: string; reason: string; skipped_at: string }[];
   s1_result_id: string;
   s1_result_version: number;
   s1_package_id: string;

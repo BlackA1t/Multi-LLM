@@ -8,6 +8,7 @@ describe("Manifest V3 permissions", () => {
   it("uses only the approved permissions and no site access", () => {
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.permissions).toEqual(["sidePanel", "nativeMessaging", "storage"]);
+    expect(manifest.optional_permissions).toEqual(["clipboardRead"]);
     expect(manifest).not.toHaveProperty("host_permissions");
     expect(manifest).not.toHaveProperty("content_scripts");
     expect(manifest).not.toHaveProperty("externally_connectable");

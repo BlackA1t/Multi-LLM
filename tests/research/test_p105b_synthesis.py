@@ -13,7 +13,7 @@ from multi_llm.research.synthesis import SynthesisInput, build_s1_package
 from multi_llm.research.workflow import ResearchDomainError
 
 
-def _upload(service, session_id, task, text: str, key: str, *, mode="create", version=None):
+def _upload(service, session_id, task, text: str, key: str, *, mode="create", version=None, source="web_manual"):
     session = service.get(session_id)
     payload = text.encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()
@@ -31,7 +31,7 @@ def _upload(service, session_id, task, text: str, key: str, *, mode="create", ve
     return service.commit_upload(
         upload.upload_id, session_id=session_id, task_id=task.task_id,
         expected_revision=session.revision, idempotency_key=key,
-        source_type="web_manual", reported_model=task.provider_id,
+        source_type=source, reported_model=task.provider_id,
     )
 
 
@@ -140,9 +140,7 @@ def test_partial_r0_is_explicit_and_invalid_incomplete_r0_is_rejected(tmp_path):
         session.session_id, tasks[7].task_id, reason="provider unavailable",
         expected_revision=current.revision, idempotency_key="skip",
     )
-    with pytest.raises(ResearchDomainError, match="explicit gap reason"):
-        _advance_s1(service, session.session_id, key="without-gap")
-    _advance_s1(service, session.session_id, key="with-gap", gap_reason="provider unavailable")
+    _advance_s1(service, session.session_id, key="without-extra-gap-confirmation")
     package = service.s1_package(session.session_id)
     assert package.r0_complete is False
     assert package.inputs[7].status == TaskStatus.SKIPPED_WITH_REASON

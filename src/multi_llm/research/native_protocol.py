@@ -121,7 +121,7 @@ class UploadCommitArgs(BaseModel):
     task_id: UUID
     expected_revision: StrictInt = Field(ge=0)
     idempotency_key: str = Field(min_length=1, max_length=200)
-    source_type: Literal["web_manual"] = "web_manual"
+    source_type: Literal["web_manual", "clipboard_manual"] = "web_manual"
     reported_model: str | None = Field(default=None, max_length=200)
 
 
@@ -241,7 +241,7 @@ class NativeDispatcher:
                     "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
                     "response.upload.begin", "response.upload.part", "response.upload.commit",
                     "response.upload.abort", "response.list", "response.chunk", "task.mark_unavailable",
-                    "task.skip", "task.reassign", "s1.package.prepare", "s1.package.get",
+                    "task.skip", "task.restore", "task.reassign", "s1.package.prepare", "s1.package.get",
                     "s1.package.part.chunk", "s1.package.part.copy",
                     "review.package.prepare", "review.package.list",
                     "review.package.part.chunk", "review.package.part.copy",
@@ -422,6 +422,12 @@ class NativeDispatcher:
                 "total_bytes": total,
                 "done": args.offset + len(chunk) >= total,
             }
+        if operation == "task.restore":
+            args = TaskMutationArgs.model_validate(raw_args)
+            return self.service.restore_task(
+                args.session_id, args.task_id, expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            ).model_dump(mode="json")
         if operation in {"task.mark_unavailable", "task.skip"}:
             args = TaskReasonArgs.model_validate(raw_args)
             method = self.service.mark_unavailable if operation == "task.mark_unavailable" else self.service.skip_task

@@ -25,7 +25,7 @@ const operations = [
   "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
   "response.upload.begin", "response.upload.part", "response.upload.commit",
   "response.upload.abort", "response.list", "response.chunk", "task.mark_unavailable",
-  "task.skip", "task.reassign",
+  "task.skip", "task.restore", "task.reassign",
   "s1.package.prepare", "s1.package.get", "s1.package.part.chunk", "s1.package.part.copy",
   "review.package.prepare", "review.package.list", "review.package.part.chunk", "review.package.part.copy",
   "s2.package.prepare", "s2.package.get", "s2.package.part.chunk", "s2.package.part.copy",

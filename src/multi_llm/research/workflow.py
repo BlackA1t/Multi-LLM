@@ -45,7 +45,7 @@ TASK_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
     TaskStatus.AWAITING_USER: {TaskStatus.RECEIVED, TaskStatus.FAILED, TaskStatus.UNAVAILABLE},
     TaskStatus.RECEIVED: {TaskStatus.STALE},
     TaskStatus.UNAVAILABLE: {TaskStatus.PENDING, TaskStatus.SKIPPED_WITH_REASON},
-    TaskStatus.SKIPPED_WITH_REASON: {TaskStatus.STALE},
+    TaskStatus.SKIPPED_WITH_REASON: {TaskStatus.STALE, TaskStatus.PROMPT_READY},
     TaskStatus.STALE: {TaskStatus.PROMPT_READY, TaskStatus.AWAITING_USER, TaskStatus.RECEIVED, TaskStatus.FAILED},
     TaskStatus.FAILED: {TaskStatus.PENDING},
 }
@@ -72,7 +72,10 @@ def require_session_transition(current: SessionStatus, target: SessionStatus) ->
 
 
 def require_task_transition(current: TaskStatus, target: TaskStatus, gap_reason: str | None = None) -> None:
-    if target not in TASK_TRANSITIONS[current]:
+    direct_skip = target == TaskStatus.SKIPPED_WITH_REASON and current in {
+        TaskStatus.PENDING, TaskStatus.PROMPT_READY, TaskStatus.AWAITING_USER, TaskStatus.FAILED,
+    }
+    if not direct_skip and target not in TASK_TRANSITIONS[current]:
         raise ResearchDomainError("INVALID_PHASE", f"Task status cannot change from {current.value} to {target.value}")
     if target in {TaskStatus.UNAVAILABLE, TaskStatus.SKIPPED_WITH_REASON} and not (gap_reason and gap_reason.strip()):
         raise ResearchDomainError("BAD_REQUEST", "A gap reason is required for unavailable or skipped work")
@@ -88,9 +91,10 @@ class RoundManager:
         gap_reason: str | None,
         task_gap_reasons: list[str | None] | None = None,
     ) -> bool:
-        if phase == Phase.R0:
+        if phase in {Phase.R0, Phase.S1_REVIEW}:
+            expected = 8 if phase == Phase.R0 else 3
             received = statuses.count(TaskStatus.RECEIVED)
-            if len(statuses) == 8 and received == 8:
+            if len(statuses) == expected and received == expected:
                 return False
             skipped = statuses.count(TaskStatus.SKIPPED_WITH_REASON)
             stored_reason = bool(
@@ -102,11 +106,11 @@ class RoundManager:
                     if status == TaskStatus.SKIPPED_WITH_REASON
                 )
             )
-            if len(statuses) == 8 and received == 7 and skipped == 1 and stored_reason and gap_reason and gap_reason.strip():
+            if len(statuses) == expected and 0 < received and received + skipped == expected and stored_reason:
                 return True
             raise ResearchDomainError(
                 "INVALID_PHASE",
-                "Independent R0 requires eight responses, or seven with an explicit gap reason",
+                "The round requires at least one response and all other tasks explicitly skipped",
             )
         incomplete = [status for status in statuses if status != TaskStatus.RECEIVED]
         if not incomplete:

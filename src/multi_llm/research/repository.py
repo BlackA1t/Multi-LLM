@@ -32,6 +32,7 @@ from .models import (
     SessionStatus,
     SessionSummary,
     TaskKind,
+    TaskSkipRecord,
     TaskStatus,
     UploadPartReceipt,
     UploadReservation,
@@ -51,6 +52,7 @@ from .finalization import (
     S2_REVIEW_PROVIDERS,
     S2_TEMPLATE_VERSION,
     S2ReviewInput,
+    SkippedReview,
     build_s2_package,
 )
 from .workflow import (
@@ -232,7 +234,17 @@ class ResearchRepository:
             ).fetchone():
                 raise ResearchDomainError("NOT_FOUND", "Research session was not found")
             rows = connection.execute(sql, parameters).fetchall()
-        return [self._task(row) for row in rows]
+            history = connection.execute(
+                """SELECT e.entity_id, e.created_at AS skipped_at, d.provider_id, d.phase, d.reason
+                   FROM session_events e JOIN task_skip_details d USING(event_id)
+                   WHERE e.session_id = ? ORDER BY e.revision""",
+                (str(session_id),),
+            )
+            by_task: dict[str, list[TaskSkipRecord]] = {}
+            for record in history:
+                details = dict(record)
+                by_task.setdefault(details.pop("entity_id"), []).append(TaskSkipRecord(**details))
+        return [self._task(row).model_copy(update={"skip_history": by_task.get(row["task_id"], [])}) for row in rows]
 
     def list_events(self, session_id: UUID | str) -> list[SessionEvent]:
         with closing(self._connection()) as connection:
@@ -376,7 +388,7 @@ class ResearchRepository:
                 raise ResearchDomainError(
                     "INVALID_PHASE", "Import a valid S2 to complete the research"
                 )
-            task_sql = "SELECT status, gap_reason FROM research_tasks WHERE session_id = ? AND phase = ?"
+            task_sql = "SELECT status, gap_reason FROM research_tasks WHERE session_id = ? AND phase = ? AND status != 'STALE'"
             task_parameters: list[object] = [str(session_id), phase.value]
             if phase == Phase.R0:
                 task_sql += " AND kind = ?"
@@ -389,9 +401,12 @@ class ResearchRepository:
                 [item["gap_reason"] for item in task_rows],
             )
             target = next_phase(phase)
-            combined_gap = gap_reason.strip() if has_gap and gap_reason else row["gap_reason"]
-            if row["gap_reason"] and combined_gap and combined_gap != row["gap_reason"]:
-                combined_gap = f"{row['gap_reason']}; {combined_gap}"
+            combined_gap = row["gap_reason"]
+            if has_gap:
+                note = gap_reason.strip() if gap_reason and gap_reason.strip() else f"{phase.value}: участники пропущены пользователем"
+                combined_gap = f"{combined_gap}; {note}" if combined_gap else note
+                if len(combined_gap) > 2000:
+                    combined_gap = combined_gap[:1950] + " … (см. историю заданий)"
             now = _timestamp()
             target_status = SessionStatus.ACTIVE
             round_id: str | None = None
@@ -577,9 +592,14 @@ class ResearchRepository:
                 (round_id, str(session_id), Phase.S1_REVIEW.value, ordinal, "ACTIVE", now),
             )
             self._create_reviewer_tasks_and_packages(connection, session, round_id, now, s1=s1)
+            gap_reason = session["gap_reason"]
+            if Phase(session["phase"]) == Phase.S2:
+                # Only omissions from the immutable R0 snapshot carry into a new review round.
+                r0 = self._get_s1_package(connection, session_id)
+                gap_reason = None if r0.r0_complete else "R0: участники пропущены пользователем"
             updated = self._update_session(
                 connection, session, phase=Phase.S1_REVIEW, status=SessionStatus.ACTIVE,
-                gap_reason=session["gap_reason"], now=now,
+                gap_reason=gap_reason, now=now,
             )
             packages = self._reviewer_packages_for_s1(
                 connection, session_id, s1.result_id, s1.result_version
@@ -1064,35 +1084,48 @@ class ResearchRepository:
             raise ResearchDomainError("NOT_FOUND", "S2 package part was not found")
         return str(row["prompt_text"])
 
-    def _current_review_inputs(self, connection: sqlite3.Connection, session: sqlite3.Row, s1: ReviewerS1Reference) -> list[S2ReviewInput]:
+    def _current_review_inputs(self, connection: sqlite3.Connection, session: sqlite3.Row,
+                               s1: ReviewerS1Reference) -> tuple[list[S2ReviewInput], list[SkippedReview]]:
         rows = connection.execute(
-            """SELECT t.ordinal, t.provider_id, t.task_id, t.status, r.result_id,
+            """SELECT t.ordinal, t.provider_id, t.task_id, t.status, t.gap_reason, t.updated_at,
+                      p.package_id AS assigned_package_id, r.result_id,
                       r.current_revision result_version, v.sha256, v.response_text,
                       l.package_id reviewer_package_id
                FROM research_tasks t LEFT JOIN research_results r ON r.task_id = t.task_id
                LEFT JOIN response_revisions v ON v.result_id = r.result_id AND v.version = r.current_revision
                LEFT JOIN reviewer_result_links l ON l.result_id = r.result_id
+               LEFT JOIN reviewer_packages p ON p.task_id = t.task_id
                WHERE t.session_id = ? AND t.phase = ? AND t.kind = ? AND t.status != ?
                ORDER BY t.ordinal""",
             (session["session_id"], Phase.S1_REVIEW.value, TaskKind.S1_REVIEW.value, TaskStatus.STALE.value),
         ).fetchall()
-        if [row["provider_id"] for row in rows] != list(S2_REVIEW_PROVIDERS) or any(
-            TaskStatus(row["status"]) != TaskStatus.RECEIVED or not row["result_id"] or not row["response_text"] or not row["reviewer_package_id"] for row in rows
-        ):
-            raise ResearchDomainError("INVALID_PHASE", "S2 requires three current received reviews")
+        if [row["provider_id"] for row in rows] != list(S2_REVIEW_PROVIDERS):
+            raise ResearchDomainError("INVALID_PHASE", "S2 requires the current reviewer set")
+        RoundManager.validate_gate(Phase.S1_REVIEW, [TaskStatus(row["status"]) for row in rows],
+                                   None, [row["gap_reason"] for row in rows])
+        reviews, skips = [], []
         for row in rows:
-            package = self._get_reviewer_package(connection, row["reviewer_package_id"])
+            skipped = row["status"] == TaskStatus.SKIPPED_WITH_REASON.value
+            package_id = row["assigned_package_id"] if skipped else row["reviewer_package_id"]
+            if not package_id or (not skipped and (not row["result_id"] or not row["response_text"])):
+                raise ResearchDomainError("INVALID_PHASE", "Reviewer assignment has no valid saved material")
+            package = self._get_reviewer_package(connection, package_id)
             if package.stale or str(package.s1_result_id) != s1.result_id or package.s1_result_version != s1.result_version:
                 raise ResearchDomainError("STALE_REVISION", "A reviewer result does not match the current S1", retryable=True)
-        return [S2ReviewInput(row["ordinal"], row["provider_id"], row["task_id"], row["result_id"],
-                              row["result_version"], row["sha256"], row["reviewer_package_id"], row["response_text"])
-                for row in rows]
+            if skipped:
+                skips.append(SkippedReview(row["ordinal"], row["provider_id"], row["task_id"],
+                                           row["gap_reason"], row["updated_at"]))
+            else:
+                reviews.append(S2ReviewInput(row["ordinal"], row["provider_id"], row["task_id"],
+                                             row["result_id"], row["result_version"], row["sha256"],
+                                             package_id, row["response_text"]))
+        return reviews, skips
 
     def _create_s2_task_and_package(self, connection: sqlite3.Connection, session: sqlite3.Row, round_id: str, now: str) -> None:
         s1 = self._current_s1_reference(connection, session)
-        reviews = self._current_review_inputs(connection, session, s1)
+        reviews, skips = self._current_review_inputs(connection, session, s1)
         inputs = self._reviewer_inputs(connection, s1.package_id)
-        package = build_s2_package(session["question"], s1, reviews, inputs)
+        package = build_s2_package(session["question"], s1, reviews, inputs, skips)
         task_id, package_id = str(uuid4()), str(uuid4())
         connection.execute("""INSERT INTO research_tasks VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, ?, ?)""",
             (task_id, session["session_id"], round_id, Phase.S2.value, TaskKind.S2_SYNTHESIS.value,
@@ -1105,6 +1138,9 @@ class ResearchRepository:
             connection.execute("INSERT INTO s2_package_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (package_id, item.ordinal, item.provider_id, item.task_id, item.result_id,
                  item.result_version, item.sha256, item.reviewer_package_id))
+        for item in skips:
+            connection.execute("INSERT INTO s2_package_skips VALUES (?, ?, ?, ?, ?, ?)",
+                (package_id, item.ordinal, item.provider_id, item.task_id, item.reason, item.skipped_at))
         for item in inputs:
             connection.execute("INSERT INTO s2_package_inputs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (package_id, item.ordinal, item.provider_id, item.reported_model, item.task_id, item.status,
@@ -1122,6 +1158,10 @@ class ResearchRepository:
         if not row:
             raise ResearchDomainError("NOT_FOUND", "S2 package has not been prepared")
         review_rows = connection.execute("SELECT * FROM s2_package_reviews WHERE package_id = ? ORDER BY ordinal", (row["package_id"],)).fetchall()
+        skipped_rows = connection.execute(
+            "SELECT ordinal, provider_id, task_id, reason, skipped_at FROM s2_package_skips WHERE package_id = ? ORDER BY ordinal",
+            (row["package_id"],),
+        ).fetchall()
         input_rows = connection.execute("SELECT * FROM s2_package_inputs WHERE package_id = ? ORDER BY ordinal", (row["package_id"],)).fetchall()
         part_rows = connection.execute("SELECT * FROM s2_package_parts WHERE package_id = ? ORDER BY part_index", (row["package_id"],)).fetchall()
         stale = False
@@ -1136,10 +1176,10 @@ class ResearchRepository:
             ).fetchone()
             try:
                 s1 = self._current_s1_reference(connection, session)
-                current_reviews = self._current_review_inputs(connection, session, s1)
+                current_reviews, current_skips = self._current_review_inputs(connection, session, s1)
                 fresh = build_s2_package(
                     session["question"], s1, current_reviews,
-                    self._reviewer_inputs(connection, s1.package_id),
+                    self._reviewer_inputs(connection, s1.package_id), current_skips,
                 )
                 stale = (fresh.input_fingerprint != row["input_fingerprint"]
                          or fresh.package_sha256 != row["package_sha256"]
@@ -1157,6 +1197,7 @@ class ResearchRepository:
                 "ordinal", "provider_id", "task_id", "result_id", "result_version",
                 "sha256", "reviewer_package_id",
             )}) for item in review_rows],
+            skipped_reviews=[dict(item) for item in skipped_rows],
             inputs=[S1InputReference(**{key: item[key] for key in ("ordinal","provider_id","reported_model","task_id","status","result_id","result_version","sha256","gap_reason")}) for item in input_rows],
             parts=[S1PackagePartMetadata(part_index=item["part_index"], prompt_id=item["prompt_id"], size_bytes=item["size_bytes"], sha256=item["sha256"]) for item in part_rows],
             created_at=row["created_at"],
@@ -1172,12 +1213,15 @@ class ResearchRepository:
         idempotency_key: str,
         gap_reason: str | None = None,
         require_active_independent: bool = False,
+        restore_only: bool = False,
     ) -> ResearchTask:
         payload = {
             "session_id": str(session_id), "task_id": str(task_id), "status": status.value,
             "expected_revision": expected_revision, "gap_reason": gap_reason,
         }
         operation = "task.status"
+        if restore_only:
+            operation = "task.restore"
         with self._transaction() as connection:
             prior = connection.execute(
                 "SELECT request_hash FROM idempotency_operations WHERE operation = ? AND idempotency_key = ?",
@@ -1202,6 +1246,16 @@ class ResearchRepository:
                 raise ResearchDomainError("NOT_FOUND", "Research task was not found")
             if require_active_independent and Phase(task_row["phase"]) != Phase(session_row["phase"]):
                 raise ResearchDomainError("INVALID_PHASE", "Task is not part of the active phase")
+            skipping = status == TaskStatus.SKIPPED_WITH_REASON
+            restoring = status == TaskStatus.PROMPT_READY and task_row["status"] == TaskStatus.SKIPPED_WITH_REASON.value
+            if restore_only and not restoring:
+                raise ResearchDomainError("INVALID_PHASE", "Only skipped tasks can be restored")
+            if skipping or restoring:
+                self._active_response_task(connection, session_row, task_id)
+                if Phase(task_row["phase"]) != Phase(session_row["phase"]) or TaskKind(task_row["kind"]) not in {
+                    TaskKind.R0_RESPONSE, TaskKind.SEARCH_EVIDENCE, TaskKind.S1_REVIEW,
+                }:
+                    raise ResearchDomainError("INVALID_PHASE", "Only current research and review assignments can be skipped or restored")
             require_task_transition(TaskStatus(task_row["status"]), status, gap_reason)
             now = _timestamp()
             connection.execute(
@@ -1213,7 +1267,11 @@ class ResearchRepository:
                 connection, session_row, phase=Phase(session_row["phase"]),
                 status=SessionStatus(session_row["status"]), gap_reason=session_row["gap_reason"], now=now,
             )
-            self._event(connection, str(session_id), "task.status_changed", str(task_id), updated_session.revision, now)
+            event_type = "task.skipped_by_user" if skipping else "task.restored_by_user" if restoring else "task.status_changed"
+            event_id = self._event(connection, str(session_id), event_type, str(task_id), updated_session.revision, now)
+            if skipping:
+                connection.execute("INSERT INTO task_skip_details VALUES (?, ?, ?, ?)",
+                                   (event_id, task_row["provider_id"], task_row["phase"], gap_reason))
             self._store_idempotency(connection, operation, idempotency_key, payload, updated_session)
             task = connection.execute("SELECT * FROM research_tasks WHERE task_id = ?", (str(task_id),)).fetchone()
             return self._task(task)
@@ -1431,6 +1489,17 @@ class ResearchRepository:
                 raise ResearchDomainError("BAD_REQUEST", "Response text must not be empty")
             now = _timestamp()
             result = connection.execute("SELECT * FROM research_results WHERE task_id = ?", (upload["task_id"],)).fetchone()
+            if source_type == "clipboard_manual":
+                if connection.execute(
+                    "SELECT 1 FROM prompt_artifacts WHERE task_id = ? AND sha256 = ?",
+                    (upload["task_id"], upload["sha256"]),
+                ).fetchone():
+                    raise ResearchDomainError("CLIPBOARD_PROMPT", "В буфере находится задание, а не ответ модели.")
+                if result and connection.execute(
+                    "SELECT 1 FROM response_revisions WHERE result_id = ? AND version = ? AND sha256 = ?",
+                    (result["result_id"], result["current_revision"], upload["sha256"]),
+                ).fetchone():
+                    raise ResearchDomainError("DUPLICATE_RESPONSE", "Этот текст уже сохранён для данного задания.")
             if upload["mode"] == "create":
                 if result:
                     raise ResearchDomainError("INVALID_PHASE", "Task already has a response")
@@ -1781,11 +1850,13 @@ class ResearchRepository:
         entity_id: str | None,
         revision: int,
         created_at: str,
-    ) -> None:
+    ) -> str:
+        event_id = str(uuid4())
         connection.execute(
             "INSERT INTO session_events VALUES (?, ?, ?, ?, ?, ?)",
-            (str(uuid4()), session_id, event_type, entity_id, revision, created_at),
+            (event_id, session_id, event_type, entity_id, revision, created_at),
         )
+        return event_id
 
     @staticmethod
     def _session(row: sqlite3.Row) -> ResearchSession:

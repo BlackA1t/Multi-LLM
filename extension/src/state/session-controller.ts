@@ -99,7 +99,7 @@ export interface MutationCommand {
 }
 
 export class SessionController {
-  private uploads = new Map<string, { uploadId: string; phase: "parts" | "commit" }>();
+  private uploads = new Map<string, { uploadId: string; phase: "parts" | "commit"; revision: number }>();
   constructor(private readonly client = new NativeClient()) {}
 
   connectionStatus(): Promise<ConnectionState> {
@@ -169,6 +169,7 @@ export class SessionController {
     idempotencyKey: string,
     expectedResultVersion?: number,
     reportedModel?: string,
+    source: "web_manual" | "clipboard_manual" = "web_manual",
   ): Promise<ResponseReceipt> {
     const bytes = new TextEncoder().encode(text);
     const digest = await sha256(bytes);
@@ -176,11 +177,11 @@ export class SessionController {
     if (!state || state.phase === "parts") {
       const reservation = await this.client.request("response.upload.begin", {
         session_id: session.session_id, task_id: task.task_id, mode,
-        size_bytes: bytes.byteLength, sha256: digest, expected_revision: session.revision,
+        size_bytes: bytes.byteLength, sha256: digest, expected_revision: state?.revision ?? session.revision,
         ...(expectedResultVersion ? { expected_result_version: expectedResultVersion } : {}),
         idempotency_key: idempotencyKey,
       }, isUploadReservation);
-      state = { uploadId: reservation.upload_id, phase: "parts" };
+      state = { uploadId: reservation.upload_id, phase: "parts", revision: state?.revision ?? session.revision };
       this.uploads.set(idempotencyKey, state);
       for (let index = reservation.next_index; index * CHUNK_BYTES < bytes.byteLength; index += 1) {
         const chunk = bytes.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
@@ -191,13 +192,21 @@ export class SessionController {
       }
       state.phase = "commit";
     }
-    const receipt = await this.client.request("response.upload.commit", {
-      upload_id: state.uploadId, session_id: session.session_id, task_id: task.task_id,
-      expected_revision: session.revision, idempotency_key: idempotencyKey,
-      source_type: "web_manual", ...(reportedModel?.trim() ? { reported_model: reportedModel.trim() } : {}),
-    }, isResponseReceipt);
-    this.uploads.delete(idempotencyKey);
-    return receipt;
+    try {
+      const receipt = await this.client.request("response.upload.commit", {
+        upload_id: state.uploadId, session_id: session.session_id, task_id: task.task_id,
+        expected_revision: state.revision, idempotency_key: idempotencyKey,
+        source_type: source, ...(reportedModel?.trim() ? { reported_model: reportedModel.trim() } : {}),
+      }, isResponseReceipt);
+      this.uploads.delete(idempotencyKey);
+      return receipt;
+    } catch (error) {
+      if (error instanceof UiBridgeError && ["CLIPBOARD_PROMPT", "DUPLICATE_RESPONSE"].includes(error.detail.code)) {
+        this.uploads.delete(idempotencyKey);
+        await this.client.request("response.upload.abort", { upload_id: state.uploadId }).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   responses(sessionId: string, taskId?: string): Promise<ResponseMetadata[]> {
@@ -292,6 +301,13 @@ export class SessionController {
 
   markUnavailable(session: ResearchSession, taskId: string, reason: string, key = crypto.randomUUID()): Promise<ResearchTask> {
     return this.taskReason("task.mark_unavailable", session, taskId, reason, key);
+  }
+
+  restore(session: ResearchSession, taskId: string, key = crypto.randomUUID()): Promise<ResearchTask> {
+    return this.client.request("task.restore", {
+      session_id: session.session_id, task_id: taskId, expected_revision: session.revision,
+      idempotency_key: key,
+    });
   }
 
   skip(session: ResearchSession, taskId: string, reason: string, key = crypto.randomUUID()): Promise<ResearchTask> {

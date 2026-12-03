@@ -29,6 +29,7 @@ export function ResearchApp({ mode }: { mode: "sidepanel" | "workspace" }) {
     onLoadResponse: research.loadResponse,
     onUnavailable: research.markUnavailable,
     onSkip: research.skipTask,
+    onRestore: research.restoreTask,
     onReassign: research.reassignTask,
     onPrepareS1: research.prepareS1,
     onLoadS1Package: research.loadS1Package,

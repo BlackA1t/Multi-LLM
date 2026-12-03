@@ -23,7 +23,7 @@ REQUIRED_OPERATIONS = {
     "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
     "response.upload.begin", "response.upload.part", "response.upload.commit",
     "response.upload.abort", "response.list", "response.chunk", "task.mark_unavailable",
-    "task.skip", "task.reassign",
+    "task.skip", "task.restore", "task.reassign",
 }
 
 
@@ -137,6 +137,21 @@ def main() -> int:
                 raise RuntimeError("Rejected advance changed the session")
 
             first_task = tasks["items"][0]
+            skip_args = {
+                "session_id": session_id, "task_id": first_task["task_id"],
+                "expected_revision": unchanged["revision"], "idempotency_key": str(uuid4()),
+                "reason": "Synthetic manual skip",
+            }
+            skipped = success(request(process, "task.skip", skip_args))
+            if skipped["status"] != "SKIPPED_WITH_REASON" or success(request(process, "task.skip", skip_args)) != skipped:
+                raise RuntimeError("Manual skip or its idempotent retry failed")
+            latest = success(request(process, "session.get", {"session_id": session_id}))
+            restored_task = success(request(process, "task.restore", {
+                "session_id": session_id, "task_id": first_task["task_id"],
+                "expected_revision": latest["revision"], "idempotency_key": str(uuid4()),
+            }))
+            if restored_task["status"] != "PROMPT_READY":
+                raise RuntimeError("Restored task is not ready for import")
             prompt_meta = success(request(process, "task.prompt.meta", {
                 "session_id": session_id, "task_id": first_task["task_id"],
             }))
@@ -169,7 +184,7 @@ def main() -> int:
                     }))
                 commit_args = {
                     "upload_id": upload["upload_id"], "session_id": session_id,
-                    "task_id": task["task_id"], "source_type": "web_manual",
+                    "task_id": task["task_id"], "source_type": "clipboard_manual",
                     "expected_revision": current["revision"], "idempotency_key": key,
                 }
                 receipt = success(request(process, "response.upload.commit", commit_args))
@@ -217,6 +232,9 @@ def main() -> int:
             process = start_host(host, environment)
             restored_midway = success(request(process, "session.get", {"session_id": session_id}))
             restored_tasks = success(request(process, "task.list", {"session_id": session_id}))["items"]
+            restored_first = next(item for item in restored_tasks if item["task_id"] == first_task["task_id"])
+            if len(restored_first["skip_history"]) != 1 or not restored_first["skip_history"][0]["manual"]:
+                raise RuntimeError("Manual skip history did not survive Host restart")
             if (restored_midway.get("phase") != "R0"
                     or len([item for item in restored_tasks if item.get("status") == "RECEIVED"]) != 9):
                 raise RuntimeError("Intermediate Host restart did not restore the R0 state")
@@ -372,7 +390,8 @@ def main() -> int:
     print(json.dumps({
         "status": "PASS",
         "protocol_version": 1,
-        "operations_checked": 35,
+        "operations_checked": 36,
+        "manual_skip_restore": "PASS",
         "tasks_created": 14,
         "initial_advance_gate": "INVALID_PHASE",
         "confirmed_responses": 9,

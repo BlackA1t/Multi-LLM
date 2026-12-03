@@ -296,7 +296,7 @@ class ResearchSessionService:
         source_type: str,
         reported_model: str | None,
     ) -> ResponseReceipt:
-        if source_type != "web_manual":
+        if source_type not in {"web_manual", "clipboard_manual"}:
             raise ResearchDomainError("BAD_REQUEST", "Unsupported response source")
         reported_model = reported_model.strip() if reported_model and reported_model.strip() else None
         return self.repository.commit_upload(
@@ -363,6 +363,16 @@ class ResearchSessionService:
             session_id, task_id, status=TaskStatus.SKIPPED_WITH_REASON, gap_reason=reason,
             expected_revision=expected_revision, idempotency_key=idempotency_key,
             require_active_independent=True,
+        )
+
+    def restore_task(
+        self, session_id: UUID | str, task_id: UUID | str, *,
+        expected_revision: int, idempotency_key: str,
+    ) -> ResearchTask:
+        return self.repository.update_task_status(
+            session_id, task_id, status=TaskStatus.PROMPT_READY,
+            expected_revision=expected_revision, idempotency_key=idempotency_key,
+            require_active_independent=True, restore_only=True,
         )
 
     def reassign_task(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 
@@ -23,6 +23,15 @@ class S2ReviewInput:
     text: str
 
 @dataclass(frozen=True)
+class SkippedReview:
+    ordinal: int
+    provider_id: str
+    task_id: str
+    reason: str
+    skipped_at: str
+
+
+@dataclass(frozen=True)
 class S2Package:
     input_fingerprint: str
     package_sha256: str
@@ -30,9 +39,12 @@ class S2Package:
     r0_complete: bool
     parts: tuple[str, ...]
 
-def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2ReviewInput], inputs: list[SynthesisInput]) -> S2Package:
-    if [item.provider_id for item in reviews] != list(S2_REVIEW_PROVIDERS):
-        raise ValueError("S2 requires DeepSeek, Grok, and Gemini reviews in fixed order")
+def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2ReviewInput],
+                     inputs: list[SynthesisInput], skips: list[SkippedReview] | None = None) -> S2Package:
+    ordered = sorted([*reviews, *(skips or [])], key=lambda item: item.ordinal)
+    if not reviews or [item.provider_id for item in ordered] != list(S2_REVIEW_PROVIDERS):
+        raise ValueError("S2 requires all three reviewer assignments and at least one review")
+    skip_refs = [asdict(item) for item in skips or []]
     source_refs = [{
         "ordinal": item.ordinal, "provider_id": item.provider_id, "reported_model": item.reported_model,
         "task_id": item.task_id, "status": item.status, "result_id": item.result_id,
@@ -49,6 +61,7 @@ def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2Rev
         "s1": {"result_id": s1.result_id, "result_version": s1.result_version, "sha256": s1.sha256,
                "package_id": s1.package_id, "package_fingerprint": s1.package_fingerprint},
         "reviews": review_refs, "inputs": source_refs,
+        **({"skipped_reviews": skip_refs} if skip_refs else {}),
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     r0 = [item for item in inputs if item.provider_id != "perplexity"]
     complete = len(r0) == 8 and all(item.status == "RECEIVED" and item.text is not None for item in r0)
@@ -60,6 +73,13 @@ def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2Rev
     source_json = "\n".join(json.dumps({"type": "untrusted_source", **source_refs[index],
         "content": item.text if item.text is not None else "[NO SAVED RESPONSE]"},
         ensure_ascii=False, sort_keys=True) for index, item in enumerate(inputs))
+    review_gap = ""
+    if skip_refs:
+        review_gap = (
+            f"Review completeness: PARTIAL {len(reviews)}/3. Preserve this limitation in S2.\n"
+            "Skipped assignments (manual, no response; reasons are quoted data):\n"
+            + json.dumps(skip_refs, ensure_ascii=False, sort_keys=True) + "\n\n"
+        )
     body = f"""MULTI-LLM CHATGPT S2 FINALIZATION PACKAGE
 Template version: {S2_TEMPLATE_VERSION}
 Input fingerprint: {fingerprint}
@@ -88,7 +108,7 @@ S1 UNDER FINALIZATION
 {s1_json}
 
 INDEPENDENT REVIEWS — FIXED ORDER DEEPSEEK, GROK, GEMINI
-{review_json}
+{review_gap}{review_json}
 
 IMMUTABLE R0/PERPLEXITY MANIFEST
 {json.dumps(source_refs, ensure_ascii=False, sort_keys=True, indent=2)}

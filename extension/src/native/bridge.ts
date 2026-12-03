@@ -32,6 +32,7 @@ const REQUIRED_OPERATIONS = [
   "response.chunk",
   "task.mark_unavailable",
   "task.skip",
+  "task.restore",
   "task.reassign",
   "s1.package.prepare",
   "s1.package.get",
