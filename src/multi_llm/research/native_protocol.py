@@ -95,10 +95,6 @@ class TaskReasonArgs(TaskMutationArgs):
     reason: str = Field(min_length=1, max_length=2000)
 
 
-class TaskReassignArgs(TaskMutationArgs):
-    provider_id: str = Field(min_length=1, max_length=100)
-
-
 class UploadBeginArgs(TaskMutationArgs):
     mode: Literal["create", "revise"]
     size_bytes: StrictInt = Field(ge=1, le=8 * 1024 * 1024)
@@ -240,8 +236,8 @@ class NativeDispatcher:
                     "session.start", "session.pause", "session.resume", "session.advance", "task.list",
                     "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
                     "response.upload.begin", "response.upload.part", "response.upload.commit",
-                    "response.upload.abort", "response.list", "response.chunk", "task.mark_unavailable",
-                    "task.skip", "task.restore", "task.reassign", "s1.package.prepare", "s1.package.get",
+                    "response.upload.abort", "response.list", "response.chunk",
+                    "task.skip", "task.restore", "s1.package.prepare", "s1.package.get",
                     "s1.package.part.chunk", "s1.package.part.copy",
                     "review.package.prepare", "review.package.list",
                     "review.package.part.chunk", "review.package.part.copy",
@@ -428,17 +424,10 @@ class NativeDispatcher:
                 args.session_id, args.task_id, expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
             ).model_dump(mode="json")
-        if operation in {"task.mark_unavailable", "task.skip"}:
+        if operation == "task.skip":
             args = TaskReasonArgs.model_validate(raw_args)
-            method = self.service.mark_unavailable if operation == "task.mark_unavailable" else self.service.skip_task
-            return method(
+            return self.service.skip_task(
                 args.session_id, args.task_id, reason=args.reason,
-                expected_revision=args.expected_revision, idempotency_key=args.idempotency_key,
-            ).model_dump(mode="json")
-        if operation == "task.reassign":
-            args = TaskReassignArgs.model_validate(raw_args)
-            return self.service.reassign_task(
-                args.session_id, args.task_id, provider_id=args.provider_id,
                 expected_revision=args.expected_revision, idempotency_key=args.idempotency_key,
             ).model_dump(mode="json")
         raise ResearchDomainError("BAD_REQUEST", "Unsupported operation")

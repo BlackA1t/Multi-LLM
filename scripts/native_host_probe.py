@@ -22,8 +22,8 @@ REQUIRED_OPERATIONS = {
     "s2.package.prepare", "s2.package.get", "s2.package.part.chunk", "s2.package.part.copy",
     "task.prompt.meta", "task.prompt.chunk", "task.prompt.copy", "task.mark_awaiting",
     "response.upload.begin", "response.upload.part", "response.upload.commit",
-    "response.upload.abort", "response.list", "response.chunk", "task.mark_unavailable",
-    "task.skip", "task.restore", "task.reassign",
+    "response.upload.abort", "response.list", "response.chunk",
+    "task.skip", "task.restore",
 }
 
 
@@ -390,7 +390,7 @@ def main() -> int:
     print(json.dumps({
         "status": "PASS",
         "protocol_version": 1,
-        "operations_checked": 36,
+        "operations_checked": 34,
         "manual_skip_restore": "PASS",
         "tasks_created": 14,
         "initial_advance_gate": "INVALID_PHASE",

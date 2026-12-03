@@ -42,10 +42,8 @@ const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
   onAwaiting: vi.fn().mockResolvedValue(undefined),
   onImport,
   onLoadResponse: vi.fn().mockResolvedValue("stored response"),
-  onUnavailable: vi.fn().mockResolvedValue(undefined),
   onSkip: vi.fn().mockResolvedValue(undefined),
   onRestore: vi.fn().mockResolvedValue(undefined),
-  onReassign: vi.fn().mockResolvedValue(undefined),
   onPrepareS1: vi.fn().mockResolvedValue(undefined),
   onLoadS1Package: vi.fn().mockRejectedValue(new Error("not used")),
   onCopyS1Part: vi.fn().mockResolvedValue(undefined),
@@ -78,12 +76,12 @@ describe("UI safety and feedback", () => {
     expect(request).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
     expect(request).toHaveBeenCalledWith({ permissions: ["clipboardRead"] });
-    expect(tools.onImport).toHaveBeenCalledExactlyOnceWith(task, text, "create", undefined, "", "clipboard_manual");
+    expect(tools.onImport).toHaveBeenCalledExactlyOnceWith(task, text, "create", undefined);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("Ответ сохранён.")).toBeVisible();
   });
 
-  it.each(["empty", "denied", "unavailable"])("offers manual import when clipboard is %s", async (failure) => {
+  it.each(["empty", "denied", "unavailable"])("reports a %s clipboard without opening a form", async (failure) => {
     const { user, read } = clipboard(userEvent.setup(), " ", failure !== "denied");
     if (failure === "unavailable") read.mockRejectedValue(new Error("not available"));
     const tools = taskTools();
@@ -91,12 +89,12 @@ describe("UI safety and feedback", () => {
     await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
     if (failure === "denied") expect(read).not.toHaveBeenCalled();
     expect(tools.onImport).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent("Вставить вручную");
-    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
-    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("повторите импорт");
+    expect(screen.getByRole("button", { name: "Импорт ответа" })).toBeEnabled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps the clipboard response for retry and locks out repeated clicks", async () => {
+  it("locks repeated clicks during upload and retries through the same clipboard action", async () => {
     const { user, read } = clipboard(userEvent.setup(), "Синтетический ответ");
     let reject!: (error: Error) => void;
     const tools = taskTools(vi.fn(() => new Promise((_resolve, fail) => { reject = fail; })));
@@ -107,19 +105,31 @@ describe("UI safety and feedback", () => {
     fireEvent.click(busy);
     expect(read).toHaveBeenCalledOnce();
     expect(tools.onImport).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Ответ сохранён.")).toBeNull();
     reject(new Error("synthetic transport error"));
-    await screen.findByRole("dialog");
-    expect(screen.getByLabelText("Текст из официального веб-чата")).toHaveValue("Синтетический ответ");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Сохранение не подтверждено");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    tools.onImport.mockResolvedValueOnce(undefined);
+    await user.click(screen.getByRole("button", { name: "Импорт ответа" }));
+    await waitFor(() => expect(screen.getByText("Ответ сохранён.")).toBeVisible());
+    expect(tools.onImport.mock.calls[0]).toEqual(tools.onImport.mock.calls[1]);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("skips and restores without a modal and reports skipped progress", async () => {
     const user = userEvent.setup();
     const tools = taskTools();
     const { rerender } = render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Задание", "Копировать", "Открыть сайт", "Импорт ответа", "Пропустить",
+    ]);
     await user.click(screen.getByRole("button", { name: "Пропустить" }));
     expect(tools.onSkip).toHaveBeenCalledWith(task.task_id, "Пропущено пользователем");
     expect(screen.queryByRole("dialog")).toBeNull();
     rerender(<TaskList tasks={[{ ...task, status: "SKIPPED_WITH_REASON" }]} phase="R0" tools={tools} />);
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Задание", "Копировать", "Открыть сайт", "Восстановить задание",
+    ]);
     expect(screen.getByText(/Обработано: 1\/8.*Пропущено: 1/)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Восстановить задание" }));
     expect(tools.onRestore).toHaveBeenCalledWith(task.task_id);
@@ -157,77 +167,28 @@ describe("UI safety and feedback", () => {
     expect(submit).toBeDisabled();
   });
 
-  it("imports a response with one confirmation and closes after backend ACK", async () => {
-    const user = userEvent.setup();
-    const onImport = vi.fn().mockResolvedValue(undefined);
-    render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
-    const textarea = screen.getByLabelText("Текст из официального веб-чата");
-    await user.type(textarea, "Синтетический ответ");
-    expect(onImport).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog")).toHaveTextContent("Gemini");
-    expect(screen.getByRole("dialog")).toHaveTextContent("web_manual");
-    expect(screen.queryByRole("button", { name: /проверке|подтвердить/i })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Импортировать" }));
-    expect(onImport).toHaveBeenCalledOnce();
-    expect(onImport).toHaveBeenCalledWith(task, "Синтетический ответ", "create", undefined, "");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByText("Ответ сохранён.")).toBeVisible();
-  });
-
-  it("blocks an empty manual response", async () => {
-    const user = userEvent.setup();
-    const onImport = vi.fn();
-    render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
-    expect(screen.getByRole("button", { name: "Импортировать" })).toBeDisabled();
-    expect(onImport).not.toHaveBeenCalled();
-  });
-
-  it("keeps pasted text after a failed import", async () => {
-    const user = userEvent.setup();
-    const onImport = vi.fn().mockRejectedValue(new Error("synthetic failure"));
-    render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
-    const textarea = screen.getByLabelText("Текст из официального веб-чата");
-    await user.type(textarea, "Ответ, который нельзя потерять");
-    await user.click(screen.getByRole("button", { name: "Импортировать" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Текст оставлен в форме");
-    expect(textarea).toHaveValue("Ответ, который нельзя потерять");
-    expect(screen.getByRole("dialog")).toBeVisible();
-  });
-
-  it("blocks duplicate submission while the backend ACK is pending", async () => {
-    const user = userEvent.setup();
-    let acknowledge!: () => void;
-    const onImport = vi.fn(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
-    render(<TaskList tasks={[task]} phase="R0" tools={taskTools(onImport)} />);
-    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
-    await user.type(screen.getByLabelText("Текст из официального веб-чата"), "Синтетический ответ");
-    const submit = screen.getByRole("button", { name: "Импортировать" });
-    await user.click(submit);
-    expect(screen.getByRole("button", { name: "Сохранение…" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Сохранение…" }));
-    expect(onImport).toHaveBeenCalledOnce();
-    acknowledge();
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  });
-
-  it("saves an existing response as a new immutable revision in one step", async () => {
-    const user = userEvent.setup();
-    const onImport = vi.fn().mockResolvedValue(undefined);
-    const tools = taskTools(onImport);
-    tools.responses = [{
+  it("imports a new immutable revision from the clipboard and can view the saved response", async () => {
+    const text = "  Исправленная версия 🚀\n";
+    const { user, read } = clipboard(userEvent.setup(), text);
+    const tools = taskTools();
+    const previous: ResponseMetadata = {
       result_id: "423e4567-e89b-42d3-a456-426614174000", task_id: task.task_id,
       version: 3, sha256: "a".repeat(64), size_bytes: 10, source_type: "web_manual",
       reported_model: null, created_at: session.created_at,
-    }];
+    };
+    tools.responses = [previous];
     render(<TaskList tasks={[{ ...task, status: "RECEIVED" }]} phase="R0" tools={tools} />);
-    await user.click(screen.getByRole("button", { name: "Вставить вручную" }));
-    await user.type(screen.getByLabelText("Текст из официального веб-чата"), "Исправленная версия");
-    await user.click(screen.getByRole("button", { name: "Сохранить новую редакцию" }));
-    expect(onImport).toHaveBeenCalledWith(expect.objectContaining({ task_id: task.task_id }), "Исправленная версия", "revise", 3, "");
-    expect(screen.getByText("Новая редакция сохранена.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Новая редакция" }));
+    expect(tools.onImport).toHaveBeenCalledWith(
+      expect.objectContaining({ task_id: task.task_id }), text, "revise", 3,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Пропустить" })).toBeNull();
+    expect(screen.getByText("Ответ сохранён.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Просмотреть" }));
+    expect(tools.onLoadResponse).toHaveBeenCalledWith(previous);
+    expect(screen.getByRole("dialog")).toHaveTextContent("stored response");
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("reflects refreshed response status and R0 progress without a second confirmation", () => {

@@ -45,10 +45,6 @@ def _partial_review_stage(tmp_path):
              if task.kind == TaskKind.R0_RESPONSE]
     for index, task in enumerate(tasks[:7]):
         _upload(service, session.session_id, task, f"partial R0 {index}", f"partial-{index}")
-    service.mark_unavailable(
-        session.session_id, tasks[-1].task_id, reason="source unavailable",
-        expected_revision=service.get(session.session_id).revision, idempotency_key="unavailable",
-    )
     service.skip_task(
         session.session_id, tasks[-1].task_id, reason="source unavailable",
         expected_revision=service.get(session.session_id).revision, idempotency_key="skip",

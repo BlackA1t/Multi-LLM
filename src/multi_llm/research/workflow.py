@@ -40,11 +40,11 @@ SESSION_TRANSITIONS: dict[SessionStatus, set[SessionStatus]] = {
 }
 
 TASK_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
-    TaskStatus.PENDING: {TaskStatus.PROMPT_READY, TaskStatus.FAILED, TaskStatus.UNAVAILABLE},
-    TaskStatus.PROMPT_READY: {TaskStatus.AWAITING_USER, TaskStatus.FAILED, TaskStatus.UNAVAILABLE},
-    TaskStatus.AWAITING_USER: {TaskStatus.RECEIVED, TaskStatus.FAILED, TaskStatus.UNAVAILABLE},
+    TaskStatus.PENDING: {TaskStatus.PROMPT_READY, TaskStatus.FAILED},
+    TaskStatus.PROMPT_READY: {TaskStatus.AWAITING_USER, TaskStatus.FAILED},
+    TaskStatus.AWAITING_USER: {TaskStatus.RECEIVED, TaskStatus.FAILED},
     TaskStatus.RECEIVED: {TaskStatus.STALE},
-    TaskStatus.UNAVAILABLE: {TaskStatus.PENDING, TaskStatus.SKIPPED_WITH_REASON},
+    TaskStatus.UNAVAILABLE: {TaskStatus.SKIPPED_WITH_REASON},  # Persisted legacy status.
     TaskStatus.SKIPPED_WITH_REASON: {TaskStatus.STALE, TaskStatus.PROMPT_READY},
     TaskStatus.STALE: {TaskStatus.PROMPT_READY, TaskStatus.AWAITING_USER, TaskStatus.RECEIVED, TaskStatus.FAILED},
     TaskStatus.FAILED: {TaskStatus.PENDING},
@@ -77,8 +77,8 @@ def require_task_transition(current: TaskStatus, target: TaskStatus, gap_reason:
     }
     if not direct_skip and target not in TASK_TRANSITIONS[current]:
         raise ResearchDomainError("INVALID_PHASE", f"Task status cannot change from {current.value} to {target.value}")
-    if target in {TaskStatus.UNAVAILABLE, TaskStatus.SKIPPED_WITH_REASON} and not (gap_reason and gap_reason.strip()):
-        raise ResearchDomainError("BAD_REQUEST", "A gap reason is required for unavailable or skipped work")
+    if target == TaskStatus.SKIPPED_WITH_REASON and not (gap_reason and gap_reason.strip()):
+        raise ResearchDomainError("BAD_REQUEST", "A gap reason is required for skipped work")
 
 
 class RoundManager:

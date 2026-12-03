@@ -131,11 +131,6 @@ def test_partial_r0_is_explicit_and_invalid_incomplete_r0_is_rejected(tmp_path):
     for index, task in enumerate(tasks[:7]):
         _upload(service, session.session_id, task, f"answer {index}", f"answer-{index}")
     current = service.get(session.session_id)
-    service.mark_unavailable(
-        session.session_id, tasks[7].task_id, reason="provider unavailable",
-        expected_revision=current.revision, idempotency_key="unavailable",
-    )
-    current = service.get(session.session_id)
     service.skip_task(
         session.session_id, tasks[7].task_id, reason="provider unavailable",
         expected_revision=current.revision, idempotency_key="skip",

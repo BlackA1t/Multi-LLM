@@ -335,21 +335,6 @@ class ResearchSessionService:
             require_active_independent=True,
         )
 
-    def mark_unavailable(
-        self,
-        session_id: UUID | str,
-        task_id: UUID | str,
-        *,
-        reason: str,
-        expected_revision: int,
-        idempotency_key: str,
-    ) -> ResearchTask:
-        return self.update_task_status(
-            session_id, task_id, status=TaskStatus.UNAVAILABLE, gap_reason=reason,
-            expected_revision=expected_revision, idempotency_key=idempotency_key,
-            require_active_independent=True,
-        )
-
     def skip_task(
         self,
         session_id: UUID | str,
@@ -373,18 +358,4 @@ class ResearchSessionService:
             session_id, task_id, status=TaskStatus.PROMPT_READY,
             expected_revision=expected_revision, idempotency_key=idempotency_key,
             require_active_independent=True, restore_only=True,
-        )
-
-    def reassign_task(
-        self,
-        session_id: UUID | str,
-        task_id: UUID | str,
-        *,
-        provider_id: str,
-        expected_revision: int,
-        idempotency_key: str,
-    ) -> ResearchTask:
-        return self.repository.reassign_task(
-            session_id, task_id, provider_id=provider_id, expected_revision=expected_revision,
-            idempotency_key=idempotency_key,
         )

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import type { ConnectionState, Phase, ResearchSession, ResearchTask, ResponseMetadata, ReviewerPackageMetadata, S1PackageMetadata, S2PackageMetadata, SessionSummary } from "../../native/contracts";
-import { openOfficialProvider, PROVIDERS, providerById } from "../../state/provider-catalog";
+import { openOfficialProvider, providerById } from "../../state/provider-catalog";
 import { UiBridgeError } from "../../state/session-controller";
 import { ArrowIcon, HistoryIcon, PlusIcon, RefreshIcon, StatusIcon, WorkspaceIcon } from "./icons";
 
@@ -209,12 +209,10 @@ export interface TaskTools {
   onLoadPrompt: (taskId: string) => Promise<{ text: string; version: number; sha256: string }>;
   onCopyPrompt: (taskId: string) => Promise<unknown>;
   onAwaiting: (taskId: string) => Promise<unknown>;
-  onImport: (task: ResearchTask, text: string, mode: "create" | "revise", version?: number, model?: string, source?: "web_manual" | "clipboard_manual") => Promise<unknown>;
+  onImport: (task: ResearchTask, text: string, mode: "create" | "revise", version?: number) => Promise<unknown>;
   onLoadResponse: (response: ResponseMetadata) => Promise<string>;
-  onUnavailable: (taskId: string, reason: string) => Promise<unknown>;
   onSkip: (taskId: string, reason: string) => Promise<unknown>;
   onRestore: (taskId: string) => Promise<unknown>;
-  onReassign: (taskId: string, providerId: string) => Promise<unknown>;
   onPrepareS1: () => Promise<unknown>;
   onLoadS1Package: () => Promise<S1PackageMetadata>;
   onCopyS1Part: (packageId: string, partIndex: number) => Promise<unknown>;
@@ -243,13 +241,9 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
   const mandatoryR0 = current.filter((task) => task.kind === "R0_RESPONSE");
   const receivedR0 = mandatoryR0.filter((task) => task.status === "RECEIVED").length;
   const [prompt, setPrompt] = useState<{ task: ResearchTask; text: string; version: number; sha256: string } | null>(null);
-  const [importDraft, setImportDraft] = useState<{
-    task: ResearchTask; current?: ResponseMetadata; clipboardText?: string;
-  } | null>(null);
   const importLock = useRef(false);
   const [readingTask, setReadingTask] = useState<string | null>(null);
   const [viewing, setViewing] = useState<{ response: ResponseMetadata; text: string } | null>(null);
-  const [actionTask, setActionTask] = useState<ResearchTask | null>(null);
   const [s1Package, setS1Package] = useState<S1PackageMetadata | null>(null);
   const [copiedParts, setCopiedParts] = useState<Set<number>>(() => new Set());
   const [s1PartView, setS1PartView] = useState<{ index: number; text: string } | null>(null);
@@ -261,23 +255,24 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
   const [s2PartView, setS2PartView] = useState<{ index: number; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [importError, setImportError] = useState("");
   const [importSuccess, setImportSuccess] = useState("");
   useEffect(() => {
     if (!importSuccess) return;
     const timeout = window.setTimeout(() => setImportSuccess(""), 4000);
     return () => window.clearTimeout(timeout);
   }, [importSuccess]);
-  const saveImport: TaskTools["onImport"] = async (...args) => {
-    if (!tools) return;
-    await tools.onImport(...args);
-    setImportSuccess(args[2] === "revise" ? "Новая редакция сохранена." : "Ответ сохранён.");
-  };
+  useEffect(() => {
+    if (!importError) return;
+    const timeout = window.setTimeout(() => setImportError(""), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [importError]);
   const importClipboard = async (task: ResearchTask, current?: ResponseMetadata) => {
     if (!tools || tools.busy || importLock.current) return;
     importLock.current = true;
     setReadingTask(task.task_id);
     setImportSuccess("");
-    setLocalError("");
+    setImportError("");
     try {
       let text: string;
       try {
@@ -285,25 +280,25 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
         if (!allowed) throw new Error("Clipboard permission denied");
         text = await navigator.clipboard.readText();
       } catch {
-        setLocalError("Нет доступа к буферу обмена. Выберите «Вставить вручную».");
+        setImportError("Нет доступа к буферу обмена. Разрешите чтение и повторите импорт.");
         return;
       }
       if (!text.trim()) {
-        setLocalError("В буфере обмена нет текста. Скопируйте ответ или выберите «Вставить вручную».");
+        setImportError("В буфере обмена нет текста. Скопируйте ответ и повторите импорт.");
         return;
       }
       if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
-        setLocalError("Текст превышает лимит 8 МиБ.");
+        setImportError("Текст превышает лимит 8 МиБ.");
         return;
       }
       try {
-        await saveImport(task, text, current ? "revise" : "create", current?.version, "", "clipboard_manual");
+        await tools.onImport(task, text, current ? "revise" : "create", current?.version);
+        setImportSuccess("Ответ сохранён.");
       } catch (error) {
         if (error instanceof UiBridgeError && ["CLIPBOARD_PROMPT", "DUPLICATE_RESPONSE"].includes(error.detail.code)) {
-          setLocalError(error.detail.message);
+          setImportError(error.detail.message);
         } else {
-          setLocalError("Сохранение не подтверждено. Текст оставлен в форме для повторной попытки.");
-          setImportDraft({ task, current, clipboardText: text });
+          setImportError("Сохранение не подтверждено. Проверьте буфер обмена и повторите импорт.");
         }
       }
     } finally {
@@ -311,12 +306,9 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
       setReadingTask(null);
     }
   };
-  const importActions = (task: ResearchTask, current: ResponseMetadata | undefined, label: string, disabled = false) => <>
+  const importButton = (task: ResearchTask, current: ResponseMetadata | undefined, label: string, disabled = false) =>
     <button type="button" className="primary-button compact-button" disabled={disabled || tools?.busy || readingTask !== null}
-      onClick={() => void importClipboard(task, current)}>{readingTask === task.task_id ? "Импорт…" : label}</button>
-    <button type="button" className="text-button" disabled={disabled || tools?.busy || readingTask !== null}
-      onClick={() => { setLocalError(""); setImportSuccess(""); setImportDraft({ task, current }); }}>Вставить вручную</button>
-  </>;
+      onClick={() => void importClipboard(task, current)}>{readingTask === task.task_id ? "Импорт…" : label}</button>;
   const changeSkip = async (task: ResearchTask) => {
     if (!tools || tools.busy || importLock.current) return;
     setLocalError("");
@@ -465,7 +457,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
     {phase === "S1_REVIEW" && tools && <div className="task-actions review-stage-actions">
       <button type="button" className="secondary-button" disabled={tools.busy || loading} onClick={() => void loadReviewPackages()}>{reviewPackages.length ? "Обновить пакеты" : "Показать пакеты"}</button>
       {(reviewPackages.length === 0 || reviewPackages.some((item) => item.stale)) && <button type="button" className="primary-button compact-button" disabled={tools.busy || loading} onClick={() => void prepareReviewers()}>Подготовить для текущей S1</button>}
-      {s1Task && s1Response && <><button type="button" className="text-button" disabled={loading} onClick={() => void viewResponse(s1Response)}>Просмотреть S1</button>{importActions(s1Task, s1Response, "Новая редакция S1", !active)}</>}
+      {s1Task && s1Response && <><button type="button" className="text-button" disabled={loading} onClick={() => void viewResponse(s1Response)}>Просмотреть S1</button>{importButton(s1Task, s1Response, "Новая редакция S1", !active)}</>}
     </div>}
     {phase === "S1_REVIEW" && reviewPackages.some((item) => item.stale) && <p className="field-error" role="alert">S1 изменилась. Старые пакеты и рецензии сохранены, но не считаются актуальной проверкой. Подготовьте новый набор 0/3.</p>}
     {current.length > 0 && <ul className="task-list">
@@ -480,15 +472,14 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
             <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void openPrompt(task)}>Задание</button>
             <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void copyPrompt(task)}>Копировать</button>
             {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть сайт</button>}
-            {!skipped && importActions(task, response, response ? "Новая редакция" : "Импорт ответа", !active)}
+            {!skipped && importButton(task, response, response ? "Новая редакция" : "Импорт ответа", !active)}
             {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть</button>}
-            {!response && !skipped && <button type="button" className="text-button danger-text" disabled={!active || tools.busy} onClick={() => setActionTask(task)}>Недоступно / замена</button>}
           </div>}
           {tools && task.kind === "S1_SYNTHESIS" && <>
             <div className="task-actions">
               <button type="button" className="secondary-button" disabled={loading || tools.busy} onClick={() => void loadS1Package()}>{s1Package ? "Обновить манифест" : "Показать пакет S1"}</button>
               <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат ChatGPT</button>
-              {importActions(task, response, response ? "Новая редакция S1" : "Импортировать S1", !active || Boolean(s1Package?.stale))}
+              {importButton(task, response, response ? "Новая редакция S1" : "Импортировать S1", !active || Boolean(s1Package?.stale))}
               {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S1</button>}
             </div>
             {s1Package && <section className="s1-package" aria-label="Части пакета S1">
@@ -511,7 +502,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
             return <>
               <div className="task-actions">
                 {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат</button>}
-                {!skipped && importActions(task, response, response ? "Новая редакция" : "Импортировать рецензию", !active || !pkg || pkg.stale)}
+                {!skipped && importButton(task, response, response ? "Новая редакция" : "Импортировать рецензию", !active || !pkg || pkg.stale)}
                 {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть рецензию</button>}
               </div>
               {pkg ? <section className="s1-package" aria-label={`Пакет рецензента ${task.provider_id}`}>
@@ -535,7 +526,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
               {phase === "S2" && (!s2Package || s2Package.stale) && <button type="button" className="primary-button compact-button" disabled={loading || tools.busy} onClick={() => void loadS2Package(true)}>Подготовить актуальный пакет</button>}
               {phase === "S2" && s2Package?.stale && <button type="button" className="text-button" disabled={loading || tools.busy} onClick={() => void prepareReviewers()}>Новые рецензии для изменённой S1</button>}
               {phase === "S2" && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат ChatGPT</button>}
-              {(response || phase === "S2") && importActions(task, response, response ? "Новая редакция S2" : "Импортировать S2", !response && (!active || !s2Package || s2Package.stale))}
+              {(response || phase === "S2") && importButton(task, response, response ? "Новая редакция S2" : "Импортировать S2", !response && (!active || !s2Package || s2Package.stale))}
               {response && <button type="button" className="secondary-button" disabled={loading} onClick={() => void viewResponse(response)}>Просмотреть S2</button>}
             </div>
             {s2Package && <section className="s1-package" aria-label="Части пакета S2">
@@ -563,18 +554,13 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
       })}
     </ul>}
     {localError && <p className="field-error" role="alert">{localError}</p>}
-    {importSuccess && <div className="success-toast" role="status">{importSuccess}</div>}
+    {importSuccess && <div className="import-notice" role="status">{importSuccess}</div>}
+    {importError && <div className="import-notice import-error" role="alert">{importError}</div>}
     {prompt && <TextDialog title={`Задание · ${providerById(prompt.task.provider_id)?.label ?? prompt.task.provider_id} · v${prompt.version} · SHA-256 ${prompt.sha256.slice(0, 12)}…`} text={prompt.text} onClose={() => setPrompt(null)} />}
     {viewing && <TextDialog title={`Сохранённый ответ · версия ${viewing.response.version}`} text={viewing.text} onClose={() => setViewing(null)} />}
     {s1PartView && <TextDialog title={`Пакет S1 · часть ${s1PartView.index + 1}/${s1Package?.part_count ?? "?"}`} text={s1PartView.text} onClose={() => setS1PartView(null)} />}
     {reviewPartView && <TextDialog title={`${providerById(reviewPartView.package.provider_id)?.label ?? reviewPartView.package.provider_id} · часть ${reviewPartView.index + 1}/${reviewPartView.package.part_count}`} text={reviewPartView.text} onClose={() => setReviewPartView(null)} />}
     {s2PartView && <TextDialog title={`Пакет S2 · часть ${s2PartView.index + 1}/${s2Package?.part_count ?? "?"}`} text={s2PartView.text} onClose={() => setS2PartView(null)} />}
-    {importDraft && tools && <ResponseImportDialog
-      {...importDraft}
-      onSave={saveImport}
-      onClose={() => setImportDraft(null)}
-    />}
-    {actionTask && tools && <TaskRecoveryDialog task={actionTask} tasks={current} tools={tools} onClose={() => setActionTask(null)} />}
   </section>;
 }
 
@@ -587,71 +573,6 @@ function TextDialog({ title, text, onClose }: { title: string; text: string; onC
 }
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-
-function ResponseImportDialog({ task, current, clipboardText, onSave, onClose }: {
-  task: ResearchTask;
-  current?: ResponseMetadata;
-  clipboardText?: string;
-  onSave: TaskTools["onImport"];
-  onClose: () => void;
-}) {
-  const [text, setText] = useState(clipboardText ?? "");
-  const [model, setModel] = useState("");
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
-  const [error, setError] = useState("");
-  const bytes = new TextEncoder().encode(text).byteLength;
-  const valid = Boolean(text.trim()) && bytes <= MAX_RESPONSE_BYTES;
-  const providerLabel = providerById(task.provider_id)?.label ?? task.provider_id ?? "Не указан";
-  const requestClose = () => {
-    if (!savingRef.current && (!text || window.confirm("Неподтверждённый текст не сохранён. Закрыть форму?"))) onClose();
-  };
-  const dialogRef = useDialogFocus(requestClose);
-  const save = async () => {
-    if (!valid || savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true); setError("");
-    try {
-      if (clipboardText === text) {
-        await onSave(task, text, current ? "revise" : "create", current?.version, model, "clipboard_manual");
-      } else {
-        await onSave(task, text, current ? "revise" : "create", current?.version, model);
-      }
-      onClose();
-    } catch { setError("Ответ не сохранён. Текст оставлен в форме; восстановите соединение и повторите подтверждение."); }
-    finally { savingRef.current = false; setSaving(false); }
-  };
-  return <div className="dialog-backdrop" role="presentation"><section ref={dialogRef} tabIndex={-1} className="dialog-card import-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title" aria-busy={saving}>
-    <div className="dialog-heading"><h2 id="import-title">{current ? "Новая редакция ответа" : "Импорт ответа"} · {providerLabel}</h2><button type="button" className="icon-button" disabled={saving} onClick={requestClose} aria-label="Закрыть">×</button></div>
-    <p className="import-metadata">Источник: <strong>web_manual</strong> · Модель: <strong>{model.trim() || "не указана"}</strong></p>
-    <label htmlFor="response-text">Текст из официального веб-чата</label>
-    <textarea id="response-text" rows={14} value={text} onChange={(event) => setText(event.target.value)} disabled={saving} />
-    <label htmlFor="reported-model">Указанная модель <span className="optional">необязательно</span></label>
-    <input id="reported-model" value={model} onChange={(event) => setModel(event.target.value)} maxLength={200} disabled={saving} />
-    <p className="byte-count">{bytes.toLocaleString("ru-RU")} / {(8 * 1024 * 1024).toLocaleString("ru-RU")} байт</p>
-    {!text.trim() && <p className="field-error">Пустой ответ сохранить нельзя.</p>}
-    {error && <p className="field-error" role="alert">{error}</p>}
-    <div className="dialog-actions"><button type="button" className="primary-button" disabled={!valid || saving} onClick={() => void save()}>{saving ? "Сохранение…" : current ? "Сохранить новую редакцию" : "Импортировать"}</button></div>
-  </section></div>;
-}
-
-function TaskRecoveryDialog({ task, tasks, tools, onClose }: { task: ResearchTask; tasks: ResearchTask[]; tools: TaskTools; onClose: () => void }) {
-  const [reason, setReason] = useState(task.gap_reason ?? "");
-  const [provider, setProvider] = useState("");
-  const [error, setError] = useState("");
-  const used = new Set(tasks.filter((item) => item.task_id !== task.task_id).map((item) => item.provider_id));
-  const run = async (action: () => Promise<unknown>) => { try { setError(""); await action(); onClose(); } catch { setError("Изменение не сохранено. Проверьте состояние сессии и повторите."); } };
-  const dialogRef = useDialogFocus(onClose);
-  return <div className="dialog-backdrop" role="presentation"><section ref={dialogRef} tabIndex={-1} className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
-    <div className="dialog-heading"><h2 id="recovery-title">Недоступный источник</h2><button type="button" className="icon-button" onClick={onClose} aria-label="Закрыть">×</button></div>
-    <label htmlFor="gap-reason">Содержательная причина</label><textarea id="gap-reason" rows={4} value={reason} onChange={(event) => setReason(event.target.value)} />
-    <div className="dialog-actions"><button type="button" className="secondary-button" disabled={!reason.trim()} onClick={() => void run(() => task.status === "UNAVAILABLE" ? tools.onSkip(task.task_id, reason) : tools.onUnavailable(task.task_id, reason))}>{task.status === "UNAVAILABLE" ? "Пропустить с причиной" : "Отметить недоступным"}</button></div>
-    <label htmlFor="replacement-provider">Или назначить другой официальный сервис</label>
-    <select id="replacement-provider" value={provider} onChange={(event) => setProvider(event.target.value)}><option value="">Выберите сервис</option>{PROVIDERS.filter((item) => !used.has(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
-    <button type="button" className="primary-button" disabled={!provider} onClick={() => void run(() => tools.onReassign(task.task_id, provider))}>Переназначить</button>
-    {error && <p className="field-error" role="alert">{error}</p>}
-  </section></div>;
-}
 
 function DraftIntakeEditor({ session, busy, onSave }: {
   session: ResearchSession;

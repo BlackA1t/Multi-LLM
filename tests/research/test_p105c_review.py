@@ -146,11 +146,6 @@ def test_partial_r0_is_preserved_in_reviewer_manifest(tmp_path):
     for index, task in enumerate(tasks[:7]):
         _upload(service, session.session_id, task, f"answer {index}", f"r0-{index}")
     current = service.get(session.session_id)
-    service.mark_unavailable(
-        session.session_id, tasks[-1].task_id, reason="unavailable",
-        expected_revision=current.revision, idempotency_key="unavailable",
-    )
-    current = service.get(session.session_id)
     service.skip_task(
         session.session_id, tasks[-1].task_id, reason="unavailable",
         expected_revision=current.revision, idempotency_key="skip",

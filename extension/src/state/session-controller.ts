@@ -168,8 +168,6 @@ export class SessionController {
     mode: "create" | "revise",
     idempotencyKey: string,
     expectedResultVersion?: number,
-    reportedModel?: string,
-    source: "web_manual" | "clipboard_manual" = "web_manual",
   ): Promise<ResponseReceipt> {
     const bytes = new TextEncoder().encode(text);
     const digest = await sha256(bytes);
@@ -196,7 +194,7 @@ export class SessionController {
       const receipt = await this.client.request("response.upload.commit", {
         upload_id: state.uploadId, session_id: session.session_id, task_id: task.task_id,
         expected_revision: state.revision, idempotency_key: idempotencyKey,
-        source_type: source, ...(reportedModel?.trim() ? { reported_model: reportedModel.trim() } : {}),
+        source_type: "clipboard_manual",
       }, isResponseReceipt);
       this.uploads.delete(idempotencyKey);
       return receipt;
@@ -299,10 +297,6 @@ export class SessionController {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
 
-  markUnavailable(session: ResearchSession, taskId: string, reason: string, key = crypto.randomUUID()): Promise<ResearchTask> {
-    return this.taskReason("task.mark_unavailable", session, taskId, reason, key);
-  }
-
   restore(session: ResearchSession, taskId: string, key = crypto.randomUUID()): Promise<ResearchTask> {
     return this.client.request("task.restore", {
       session_id: session.session_id, task_id: taskId, expected_revision: session.revision,
@@ -311,12 +305,8 @@ export class SessionController {
   }
 
   skip(session: ResearchSession, taskId: string, reason: string, key = crypto.randomUUID()): Promise<ResearchTask> {
-    return this.taskReason("task.skip", session, taskId, reason, key);
-  }
-
-  reassign(session: ResearchSession, taskId: string, providerId: string, key = crypto.randomUUID()): Promise<ResearchTask> {
-    return this.client.request("task.reassign", {
-      session_id: session.session_id, task_id: taskId, provider_id: providerId,
+    return this.client.request("task.skip", {
+      session_id: session.session_id, task_id: taskId, reason,
       expected_revision: session.revision, idempotency_key: key,
     });
   }
@@ -385,19 +375,6 @@ export class SessionController {
         idempotency_key: idempotencyKey,
       },
     };
-  }
-
-  private taskReason(
-    op: "task.mark_unavailable" | "task.skip",
-    session: ResearchSession,
-    taskId: string,
-    reason: string,
-    key: string,
-  ): Promise<ResearchTask> {
-    return this.client.request(op, {
-      session_id: session.session_id, task_id: taskId, reason,
-      expected_revision: session.revision, idempotency_key: key,
-    });
   }
 
   private async readChunks(

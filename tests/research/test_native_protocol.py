@@ -56,6 +56,26 @@ def test_unknown_operation_and_version_have_no_side_effects(tmp_path):
     assert service.list() == []
 
 
+def test_native_host_rejects_retired_task_mutations(tmp_path):
+    service = ResearchSessionService(tmp_path / "research.db")
+    session = service.create(question="Synthetic question", idempotency_key="create")
+    session = service.start(session.session_id, expected_revision=0, idempotency_key="start")
+    task = service.list_tasks(session.session_id)[0]
+    dispatcher = NativeDispatcher(service)
+    operations = dispatcher.dispatch(request("system.hello"))["result"]["operations"]
+    assert {"task.skip", "task.restore"}.issubset(operations)
+    base = {"session_id": str(session.session_id), "task_id": str(task.task_id),
+            "expected_revision": session.revision, "idempotency_key": "retired"}
+    for operation, extra in [
+        ("task.mark_unavailable", {"reason": "Synthetic reason"}),
+        ("task.reassign", {"provider_id": "perplexity"}),
+    ]:
+        assert operation not in operations
+        assert dispatcher.dispatch(request(operation, {**base, **extra}))["error"]["code"] == "BAD_REQUEST"
+    assert service.get(session.session_id).revision == session.revision
+    assert service.list_tasks(session.session_id)[0] == task
+
+
 def test_native_host_stdout_contains_only_frames_and_logs_do_not_leak_question(tmp_path, capsys):
     question = "СЕКРЕТНЫЙ ВОПРОС 🚀"
     raw_request = request("session.create", {"question": question, "idempotency_key": "create"})

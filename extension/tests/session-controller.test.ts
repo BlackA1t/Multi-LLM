@@ -1,7 +1,9 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { SessionController } from "../src/state/session-controller";
-import type { ResearchSession, ResearchTask } from "../src/native/contracts";
+import { SessionController, UiBridgeError } from "../src/state/session-controller";
+import type { ResearchSession, ResearchTask, ResponseReceipt } from "../src/native/contracts";
+import { useResearch } from "../src/ui/shared/use-research";
 
 const session: ResearchSession = {
   session_id: "123e4567-e89b-42d3-a456-426614174000",
@@ -90,7 +92,7 @@ describe("SessionController", () => {
         error: { code: "DISCONNECTED", message: "lost ACK", retryable: true },
         connectionState: "DISCONNECTED",
       });
-    await expect(controller.importResponse(active, task, text, "create", "same-key", undefined, "", "clipboard_manual")).rejects.toMatchObject({
+    await expect(controller.importResponse(active, task, text, "create", "same-key")).rejects.toMatchObject({
       detail: { code: "DISCONNECTED" },
     });
 
@@ -110,8 +112,7 @@ describe("SessionController", () => {
       session_revision: 5,
     };
     sendMessage.mockResolvedValueOnce({ ok: true, result: receipt, connectionState: "CONNECTED" });
-    await expect(controller.importResponse({ ...active, revision: 5 }, task, text, "create", "same-key",
-      undefined, "", "clipboard_manual")).resolves.toEqual(receipt);
+    await expect(controller.importResponse({ ...active, revision: 5 }, task, text, "create", "same-key")).resolves.toEqual(receipt);
 
     const operations = sendMessage.mock.calls.map(([message]) => message.op);
     expect(operations).toEqual([
@@ -121,5 +122,48 @@ describe("SessionController", () => {
     const commits = sendMessage.mock.calls.filter(([message]) => message.op === "response.upload.commit");
     expect(commits[0][0].args.idempotency_key).toBe("same-key");
     expect(commits[1][0].args).toEqual(commits[0][0].args);
+  });
+
+  it("reuses the original import after refresh already displays the saved response", async () => {
+    const active = { ...session, phase: "R0" as const };
+    const saved: ResponseReceipt = {
+      response: {
+        result_id: "523e4567-e89b-42d3-a456-426614174000", task_id: task.task_id,
+        version: 1, source_type: "clipboard_manual", reported_model: null,
+        size_bytes: 8, sha256: "a".repeat(64), created_at: session.updated_at,
+      },
+      task: { ...task, status: "RECEIVED" },
+      session_revision: 5,
+    };
+    vi.spyOn(SessionController.prototype, "reconnect").mockResolvedValue("CONNECTED");
+    vi.spyOn(SessionController.prototype, "list").mockResolvedValue({ items: [], next_cursor: null });
+    const get = vi.spyOn(SessionController.prototype, "get").mockResolvedValue(active);
+    const tasks = vi.spyOn(SessionController.prototype, "tasks").mockResolvedValue([task]);
+    const responses = vi.spyOn(SessionController.prototype, "responses").mockResolvedValue([]);
+    const send = vi.spyOn(SessionController.prototype, "importResponse")
+      .mockRejectedValueOnce(new UiBridgeError(
+        { code: "DISCONNECTED", message: "lost ACK", retryable: true }, "DISCONNECTED",
+      ))
+      .mockResolvedValueOnce(saved);
+    try {
+      await chrome.storage.local.set({ activeSessionId: active.session_id });
+      const { result } = renderHook(() => useResearch());
+      await waitFor(() => expect(result.current.session).toEqual(active));
+      await act(async () => {
+        await expect(result.current.importResponse(task, "response", "create")).rejects.toThrow("lost ACK");
+      });
+      get.mockResolvedValue({ ...active, revision: 5 });
+      tasks.mockResolvedValue([saved.task]);
+      responses.mockResolvedValue([saved.response]);
+      await act(async () => { await result.current.refreshSession(); });
+      await act(async () => {
+        await expect(result.current.importResponse(saved.task, "response", "revise", 1)).resolves.toEqual(saved);
+      });
+      const [initial, retry] = send.mock.calls;
+      expect(retry).toEqual([active, saved.task, "response", "create", initial[4], undefined]);
+    } finally {
+      await chrome.storage.local.remove("activeSessionId");
+      vi.restoreAllMocks();
+    }
   });
 });

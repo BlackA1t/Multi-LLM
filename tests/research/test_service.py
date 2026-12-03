@@ -73,15 +73,10 @@ def test_seven_response_gap_is_recorded_and_finishes_with_gaps(tmp_path):
     for index, task in enumerate(tasks[:7]):
         import_answer(service, session.session_id, task, f"answer-{index}", f"r-{index}")
     missing = tasks[7]
-    service.update_task_status(
-        session.session_id, missing.task_id, status=TaskStatus.UNAVAILABLE,
-        expected_revision=service.get(session.session_id).revision, idempotency_key="unavailable",
-        gap_reason="provider unavailable",
-    )
-    service.update_task_status(
-        session.session_id, missing.task_id, status=TaskStatus.SKIPPED_WITH_REASON,
+    service.skip_task(
+        session.session_id, missing.task_id,
         expected_revision=service.get(session.session_id).revision, idempotency_key="skipped",
-        gap_reason="provider unavailable",
+        reason="provider unavailable",
     )
     advanced = service.advance(
         session.session_id, expected_revision=service.get(session.session_id).revision,

@@ -170,7 +170,6 @@ input:hover, textarea:hover { border-color: var(--accent); }
 .s1-part-list { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
 .s1-part-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); padding-block: var(--space-2); border-top: 1px solid var(--border); }
 .s1-part-list button { min-height: 38px; }
-.danger-text { color: var(--error); }
 .task-index { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 50%; background: var(--surface-accent); color: var(--accent); font-size: 0.78rem; font-weight: 700; }
 .task-list strong, .task-list div > span { display: block; overflow-wrap: anywhere; }
 .task-list div > span { color: var(--text-secondary); font-size: 0.78rem; }
@@ -185,9 +184,8 @@ input:hover, textarea:hover { border-color: var(--accent); }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-4); }
 .dialog-actions .primary-button { margin-top: 0; }
 .text-viewer { max-height: 55vh; margin: var(--space-4) 0 0; padding: var(--space-4); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.byte-count { margin: var(--space-2) 0 0; color: var(--text-secondary); font-size: 0.82rem; text-align: right; }
-.import-metadata { margin: var(--space-3) 0; color: var(--text-secondary); }
-.success-toast { position: fixed; z-index: 120; right: var(--space-4); bottom: var(--space-4); max-width: min(360px, calc(100vw - 32px)); padding: var(--space-3) var(--space-4); border: 1px solid var(--success); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.import-notice { position: fixed; z-index: 90; right: var(--space-4); bottom: var(--space-4); max-width: min(360px, calc(100vw - 32px)); padding: var(--space-3) var(--space-4); border: 1px solid var(--success); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); box-shadow: var(--shadow); pointer-events: none; }
+.import-error { border-color: var(--error); }
 
 .workspace-grid { display: grid; grid-template-columns: minmax(260px, 0.8fr) minmax(420px, 1.7fr) minmax(240px, 0.7fr); align-items: start; gap: var(--space-4); }
 .workspace-sidebar { display: grid; gap: var(--space-4); }

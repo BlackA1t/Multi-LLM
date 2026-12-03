@@ -28,7 +28,7 @@ def test_session_and_task_status_transitions_reject_invalid_moves():
     with pytest.raises(ResearchDomainError):
         require_task_transition(TaskStatus.RECEIVED, TaskStatus.PENDING)
     with pytest.raises(ResearchDomainError, match="gap reason"):
-        require_task_transition(TaskStatus.PROMPT_READY, TaskStatus.UNAVAILABLE)
+        require_task_transition(TaskStatus.PROMPT_READY, TaskStatus.SKIPPED_WITH_REASON)
 
 
 def test_independent_gate_requires_eight_or_explicit_seven_response_gap():

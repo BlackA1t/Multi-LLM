@@ -113,3 +113,24 @@ def test_additive_schema_migration_preserves_existing_session(tmp_path):
     with sqlite3.connect(path) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert connection.execute("SELECT version FROM schema_identity").fetchone() == (2,)
+
+
+def test_previous_manual_response_and_unavailable_task_are_readable(tmp_path):
+    service, session = _started(tmp_path)
+    received, unavailable, *_ = service.list_tasks(session.session_id)
+    original = "Previously stored text 🚀"
+    receipt = _upload(service, session.session_id, received, original, "legacy-response")
+    with sqlite3.connect(tmp_path / "research.db") as connection:
+        connection.execute(
+            "UPDATE research_tasks SET status = 'UNAVAILABLE', gap_reason = ? WHERE task_id = ?",
+            ("Previous availability event", str(unavailable.task_id)),
+        )
+    service = ResearchSessionService(tmp_path / "research.db")
+    saved = service.list_responses(session.session_id)[0]
+    assert saved == receipt.response
+    content, _ = service.response_chunk(session.session_id, saved.result_id, version=1, offset=0, limit=1024)
+    assert content.decode("utf-8") == original
+    historical = next(item for item in service.list_tasks(session.session_id) if item.task_id == unavailable.task_id)
+    assert historical.status == TaskStatus.UNAVAILABLE
+    assert historical.gap_reason == "Previous availability event"
+    assert _skip(service, historical).status == TaskStatus.SKIPPED_WITH_REASON

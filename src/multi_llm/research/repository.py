@@ -39,7 +39,7 @@ from .models import (
     utcnow,
 )
 from .prompts import PromptComposer
-from .provider_catalog import PERPLEXITY_SEARCH_ASSIGNMENT, R0_ASSIGNMENTS, is_approved_provider
+from .provider_catalog import PERPLEXITY_SEARCH_ASSIGNMENT, R0_ASSIGNMENTS
 from .synthesis import S1_TEMPLATE_VERSION, SynthesisInput, build_s1_package
 from .reviewer import (
     REVIEWER_PROVIDERS,
@@ -1636,88 +1636,6 @@ class ResearchRepository:
         if offset > total:
             raise ResearchDomainError("BAD_REQUEST", "Response chunk offset exceeds content size")
         return bytes(row["content"]), total
-
-    def reassign_task(
-        self,
-        session_id: UUID | str,
-        task_id: UUID | str,
-        *,
-        provider_id: str,
-        expected_revision: int,
-        idempotency_key: str,
-    ) -> ResearchTask:
-        if not is_approved_provider(provider_id):
-            raise ResearchDomainError("BAD_REQUEST", "Provider is not approved")
-        payload = {"session_id": str(session_id), "task_id": str(task_id), "provider_id": provider_id,
-                   "expected_revision": expected_revision}
-        operation = "task.reassign"
-        with self._transaction() as connection:
-            prior = connection.execute(
-                "SELECT request_hash FROM idempotency_operations WHERE operation = ? AND idempotency_key = ?",
-                (operation, idempotency_key),
-            ).fetchone()
-            if prior:
-                if prior["request_hash"] != _request_hash(payload):
-                    raise ResearchDomainError("BAD_REQUEST", "Idempotency key was used with different arguments")
-                row = connection.execute("SELECT * FROM research_tasks WHERE task_id = ?", (str(task_id),)).fetchone()
-                return self._task(row)
-            session = self._locked_session(connection, session_id, expected_revision)
-            task = self._active_independent_task(connection, session, task_id)
-            if TaskStatus(task["status"]) not in {
-                TaskStatus.PENDING, TaskStatus.PROMPT_READY, TaskStatus.AWAITING_USER,
-                TaskStatus.UNAVAILABLE, TaskStatus.FAILED,
-            } or connection.execute(
-                "SELECT 1 FROM research_results WHERE task_id = ?", (str(task_id),)
-            ).fetchone():
-                raise ResearchDomainError("INVALID_PHASE", "Received task cannot be reassigned")
-            duplicate = connection.execute(
-                "SELECT 1 FROM research_tasks WHERE session_id = ? AND phase = ? AND provider_id = ? AND task_id <> ?",
-                (str(session_id), Phase.R0.value, provider_id, str(task_id)),
-            ).fetchone()
-            if duplicate:
-                raise ResearchDomainError("BAD_REQUEST", "Provider is already assigned in this round")
-            now = _timestamp()
-            connection.execute(
-                "UPDATE research_tasks SET provider_id = ?, status = ?, gap_reason = NULL, revision = revision + 1, updated_at = ? WHERE task_id = ?",
-                (provider_id, TaskStatus.PROMPT_READY.value, now, str(task_id)),
-            )
-            connection.execute(
-                "UPDATE session_participants SET provider_id = ? WHERE session_id = ? AND ordinal = ?",
-                (provider_id, str(session_id), task["ordinal"]),
-            )
-            version = connection.execute(
-                "SELECT COALESCE(MAX(version), 0) + 1 FROM prompt_artifacts WHERE task_id = ?", (str(task_id),)
-            ).fetchone()[0]
-            artifact = PromptComposer.verbatim(UUID(str(task_id)), session["question"], version=version)
-            if artifact.size_bytes > MAX_PROMPT_BYTES:
-                raise ResearchDomainError("TOO_LARGE", "Prompt artifact exceeds the size limit")
-            connection.execute(
-                "INSERT INTO prompt_artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (str(artifact.prompt_id), str(task_id), artifact.version, artifact.content,
-                 artifact.size_bytes, artifact.sha256, artifact.created_at.isoformat()),
-            )
-            updated = self._update_session(
-                connection, session, phase=Phase(session["phase"]), status=SessionStatus(session["status"]),
-                gap_reason=session["gap_reason"], now=now,
-            )
-            self._event(connection, str(session_id), "task.reassigned", str(task_id), updated.revision, now)
-            self._store_idempotency(connection, operation, idempotency_key, payload, updated)
-            row = connection.execute("SELECT * FROM research_tasks WHERE task_id = ?", (str(task_id),)).fetchone()
-            return self._task(row)
-
-    @staticmethod
-    def _active_independent_task(
-        connection: sqlite3.Connection, session: sqlite3.Row, task_id: UUID | str
-    ) -> sqlite3.Row:
-        if Phase(session["phase"]) != Phase.R0 or SessionStatus(session["status"]) != SessionStatus.ACTIVE:
-            raise ResearchDomainError("INVALID_PHASE", "Operation requires an active independent phase")
-        task = connection.execute(
-            "SELECT * FROM research_tasks WHERE task_id = ? AND session_id = ? AND phase = ?",
-            (str(task_id), session["session_id"], Phase.R0.value),
-        ).fetchone()
-        if not task:
-            raise ResearchDomainError("NOT_FOUND", "Independent research task was not found")
-        return task
 
     def _active_response_task(
         self,

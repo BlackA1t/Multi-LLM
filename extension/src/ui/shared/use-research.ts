@@ -31,7 +31,10 @@ export function useResearch() {
   const selectedId = useRef<string | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCreate = useRef<{ fingerprint: string; key: string } | null>(null);
-  const pendingImport = useRef<{ fingerprint: string; key: string } | null>(null);
+  const pendingImport = useRef<{
+    fingerprint: string; key: string; session: ResearchSession;
+    mode: "create" | "revise"; expectedResultVersion?: number;
+  } | null>(null);
 
   const describeError = useCallback((caught: unknown): UiError => {
     if (caught instanceof UiBridgeError) {
@@ -200,7 +203,7 @@ export function useResearch() {
     await chrome.storage.local.remove("activeSessionId");
   }, []);
 
-  const taskAction = useCallback(async <T,>(action: () => Promise<T>): Promise<T> => {
+  const taskAction = useCallback(async <T,>(action: () => Promise<T>, showError = true): Promise<T> => {
     setBusy(true);
     setError(null);
     try {
@@ -208,7 +211,8 @@ export function useResearch() {
       await refreshSession();
       return result;
     } catch (caught) {
-      setError(describeError(caught));
+      const described = describeError(caught);
+      if (showError) setError(described);
       throw caught;
     } finally {
       setBusy(false);
@@ -220,20 +224,20 @@ export function useResearch() {
     text: string,
     mode: "create" | "revise",
     expectedResultVersion?: number,
-    reportedModel?: string,
-    source: "web_manual" | "clipboard_manual" = "web_manual",
   ) => {
     if (!session || selectedId.current !== task.session_id || session.session_id !== task.session_id) {
       throw new Error("No matching active session");
     }
-    const fingerprint = JSON.stringify([session.session_id, task.task_id, text, mode, expectedResultVersion, reportedModel, source]);
+    // A refresh can show the saved response even if its commit ACK was lost.
+    const fingerprint = JSON.stringify([session.session_id, task.task_id, text]);
     if (pendingImport.current?.fingerprint !== fingerprint) {
-      pendingImport.current = { fingerprint, key: crypto.randomUUID() };
+      pendingImport.current = { fingerprint, key: crypto.randomUUID(), session, mode, expectedResultVersion };
     }
+    const attempt = pendingImport.current;
     try {
       const receipt = await taskAction(() => controller.importResponse(
-        session, task, text, mode, pendingImport.current!.key, expectedResultVersion, reportedModel, source,
-      ));
+        attempt.session, task, text, attempt.mode, attempt.key, attempt.expectedResultVersion,
+      ), false);
       pendingImport.current = null;
       return receipt;
     } catch (caught) {
@@ -275,10 +279,8 @@ export function useResearch() {
     markAwaiting: (taskId: string) => session ? taskAction(() => controller.markAwaiting(session, taskId)) : Promise.reject(new Error("No session")),
     importResponse,
     loadResponse: (response: ResponseMetadata) => session ? controller.responseText(session.session_id, response) : Promise.reject(new Error("No session")),
-    markUnavailable: (taskId: string, reason: string) => session ? taskAction(() => controller.markUnavailable(session, taskId, reason)) : Promise.reject(new Error("No session")),
     skipTask: (taskId: string, reason: string) => session ? taskAction(() => controller.skip(session, taskId, reason)) : Promise.reject(new Error("No session")),
     restoreTask: (taskId: string) => session ? taskAction(() => controller.restore(session, taskId)) : Promise.reject(new Error("No session")),
-    reassignTask: (taskId: string, providerId: string) => session ? taskAction(() => controller.reassign(session, taskId, providerId)) : Promise.reject(new Error("No session")),
     prepareS1: () => session ? taskAction(() => controller.prepareS1(session)) : Promise.reject(new Error("No session")),
     loadS1Package: () => session ? controller.s1Package(session.session_id) : Promise.reject(new Error("No session")),
     copyS1Part: (packageId: string, partIndex: number) => session
