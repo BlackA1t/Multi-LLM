@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ConnectionState, Phase, ResearchSession, ResearchTask, ResponseMetadata, ReviewerPackageMetadata, S1PackageMetadata, S2PackageMetadata, SessionSummary } from "../../native/contracts";
 import { openOfficialProvider, providerById } from "../../state/provider-catalog";
 import { UiBridgeError } from "../../state/session-controller";
-import { ArrowIcon, HistoryIcon, PlusIcon, RefreshIcon, StatusIcon, WorkspaceIcon } from "./icons";
+import { ArrowIcon, HistoryIcon, PlusIcon, RefreshIcon, SessionIcon, StatusIcon } from "./icons";
 
 const PHASES: Array<{ phase: Phase; label: string }> = [
   { phase: "R0", label: "Независимые ответы" },
@@ -65,21 +65,12 @@ export function AppHeader({ connection, onReconnect, busy }: {
   const connected = connection === "CONNECTED";
   const connecting = connection === "CONNECTING";
   const label = connected ? "Python подключён" : connecting ? "Подключение…" : "Python не подключён";
-  const openWorkspace = () => chrome.tabs.create({ url: chrome.runtime.getURL("workspace.html") });
   return <header className="app-header">
-    <div>
-      <p className="eyebrow">Deep research workspace</p>
-      <h1>Multi-LLM</h1>
-    </div>
-    <div className="header-actions">
-      <button className="connection-pill" type="button" onClick={onReconnect} disabled={busy || connecting} aria-label={`${label}. Переподключить`}>
-        <StatusIcon state={connected ? "ok" : connecting ? "warn" : "error"} />
-        <span>{label}</span>
-      </button>
-      <button className="icon-button" type="button" onClick={openWorkspace} aria-label="Открыть полный Workspace" title="Открыть Workspace">
-        <WorkspaceIcon />
-      </button>
-    </div>
+    <h1>Multi-LLM</h1>
+    <button className="connection-pill" type="button" onClick={onReconnect} disabled={busy || connecting} aria-label={`${label}. Переподключить`}>
+      <StatusIcon state={connected ? "ok" : connecting ? "warn" : "error"} />
+      <span>{label}</span>
+    </button>
   </header>;
 }
 
@@ -93,7 +84,7 @@ export function PrimaryNav({ view, hasSession, onNew, onHistory, onSession }: {
   return <nav className="primary-nav" aria-label="Разделы">
     <button type="button" className={view === "new" ? "active" : ""} onClick={onNew}><PlusIcon />Новая</button>
     <button type="button" className={view === "history" ? "active" : ""} onClick={onHistory}><HistoryIcon />История</button>
-    {hasSession && <button type="button" className={view === "session" ? "active" : ""} onClick={onSession}><WorkspaceIcon />Сессия</button>}
+    {hasSession && <button type="button" className={view === "session" ? "active" : ""} onClick={onSession}><SessionIcon />Сессия</button>}
   </nav>;
 }
 

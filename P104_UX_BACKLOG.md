@@ -7,7 +7,7 @@
 
 1. Добавить просмотр истории immutable response revisions в UI. Сейчас предыдущие версии сохраняются и доступны в SQLite, но интерфейс показывает только текущую revision.
 2. Показывать явный прогресс chunked upload/download, кнопку отмены staging upload и состояние безопасного reconciliation после разрыва соединения.
-3. Для длинных ответов в Side Panel предложить явное продолжение импорта в Full Workspace без сохранения draft в browser storage.
+3. Закрыто в P1.0.9E. Импорт длинных ответов выполняется в Side Panel через существующий chunked upload.
 4. Упростить двухшаговый сценарий `UNAVAILABLE` → `SKIPPED_WITH_REASON`, сохранив два явных серверных перехода и обязательную содержательную причину.
 5. Улучшить подсказки при `STALE_REVISION`: объяснять, что текст формы сохранён в памяти, данные перечитаны, а повтор станет новой логической mutation.
 6. Провести отдельный accessibility review новых dialogs: focus trap, screen-reader labels/live regions, zoom 200–400%, high-contrast mode и полная клавиатурная навигация.

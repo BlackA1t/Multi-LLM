@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { ResearchApp } from "../src/ui/shared/app";
 import { ConnectionHelp, CreateSessionForm, SessionOverview, TaskList } from "../src/ui/shared/components";
 import type { ResearchSession, ResearchTask, ResponseMetadata } from "../src/native/contracts";
 
@@ -57,6 +58,40 @@ const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
   onLoadS2Package: vi.fn().mockRejectedValue(new Error("not used")),
   onCopyS2Part: vi.fn().mockResolvedValue(undefined),
   onLoadS2Part: vi.fn().mockResolvedValue("stored S2 part"),
+});
+
+it("keeps research navigation and opens model sites from the Side Panel", async () => {
+  const active = { ...session, phase: "R0" as const };
+  const awaiting = { ...task, status: "AWAITING_USER" as const };
+  const replies: Record<string, unknown> = {
+    "session.list": { items: [active], next_cursor: null },
+    "session.get": active,
+    "task.list": { items: [awaiting] },
+    "response.list": { items: [] },
+  };
+  const ipc = chrome.runtime.sendMessage as unknown as ReturnType<typeof vi.fn>;
+  const tabs = vi.mocked(chrome.tabs.create);
+  ipc.mockImplementation(async ({ op }: { op?: string }) => ({
+    ok: true, connectionState: "CONNECTED", result: op ? replies[op] : undefined,
+  }));
+  tabs.mockClear();
+  const user = userEvent.setup();
+  render(<ResearchApp />);
+  const header = within(screen.getByRole("banner"));
+  const nav = within(screen.getByRole("navigation", { name: "Разделы" }));
+  await waitFor(() => expect(header.getByRole("button", { name: "Python подключён. Переподключить" })).toBeEnabled());
+  expect(header.getAllByRole("button")).toHaveLength(1);
+  expect(screen.getByRole("heading", { name: "Сформулируйте исследование" })).toBeVisible();
+  await user.click(nav.getByRole("button", { name: "История" }));
+  await user.click(await screen.findByRole("button", { name: /Безопасный рендер/ }));
+  expect(await screen.findByRole("heading", { name: "Безопасный рендер" })).toBeVisible();
+  expect(tabs).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Открыть сайт" }));
+  expect(tabs).toHaveBeenCalledExactlyOnceWith({ url: "https://gemini.google.com/" });
+  await user.click(nav.getByRole("button", { name: "Новая" }));
+  expect(screen.getByRole("heading", { name: "Сформулируйте исследование" })).toBeVisible();
+  await user.click(nav.getByRole("button", { name: "Сессия" }));
+  expect(screen.getByRole("heading", { name: "Безопасный рендер" })).toBeVisible();
 });
 
 describe("UI safety and feedback", () => {

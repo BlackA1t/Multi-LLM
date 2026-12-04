@@ -12,7 +12,7 @@ import {
   SessionOverview,
 } from "./components";
 
-export function ResearchApp({ mode }: { mode: "sidepanel" | "workspace" }) {
+export function ResearchApp() {
   const research = useResearch();
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const visibleError = research.error && research.error.code !== dismissedError ? research.error : null;
@@ -54,7 +54,7 @@ export function ResearchApp({ mode }: { mode: "sidepanel" | "workspace" }) {
     onAdvance={(gapReason) => research.advance?.(gapReason)}
   /> : null;
 
-  return <div className={`app-shell ${mode}`}>
+  return <div className="app-shell">
     <AppHeader connection={research.connection} onReconnect={() => void research.connect()} busy={research.busy} />
     <PrimaryNav
       view={research.view}
@@ -72,23 +72,10 @@ export function ResearchApp({ mode }: { mode: "sidepanel" | "workspace" }) {
       onDismiss={() => setDismissedError(visibleError.code)}
     />}
 
-    {mode === "sidepanel" ? <main className="sidepanel-content">
+    <main className="sidepanel-content">
       {showNew && <CreateSessionForm onCreate={research.createSession} disabled={research.busy || research.connection !== "CONNECTED"} />}
       {showHistory && <SessionHistory sessions={research.sessions} activeId={research.session?.session_id} onSelect={(id) => void research.selectSession(id)} nextCursor={research.nextCursor} onMore={() => research.nextCursor !== null && void research.loadHistory(research.nextCursor)} loading={research.busy} />}
       {showSession && <><SessionOverview session={research.session!} tasks={research.tasks} syncing={research.syncing} tools={taskTools} onUpdateIntake={research.updateIntake ?? undefined} />{actions}</>}
-    </main> : <main className="workspace-grid">
-      <aside className="workspace-sidebar">
-        <CreateSessionForm onCreate={research.createSession} disabled={research.busy || research.connection !== "CONNECTED"} />
-        <SessionHistory sessions={research.sessions} activeId={research.session?.session_id} onSelect={(id) => void research.selectSession(id)} nextCursor={research.nextCursor} onMore={() => research.nextCursor !== null && void research.loadHistory(research.nextCursor)} loading={research.busy} />
-      </aside>
-      <section className="workspace-main">
-        {research.session ? <SessionOverview session={research.session} tasks={research.tasks} syncing={research.syncing} tools={taskTools} onUpdateIntake={research.updateIntake ?? undefined} /> : <div className="panel-card empty-state large"><WorkspaceIconFallback /><h2>Выберите или создайте сессию</h2><p>Данные загружаются напрямую из локального Python Host.</p></div>}
-      </section>
-      <section className="workspace-actions">{actions}</section>
-    </main>}
+    </main>
   </div>;
-}
-
-function WorkspaceIconFallback() {
-  return <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M9 10h12"/></svg>;
 }

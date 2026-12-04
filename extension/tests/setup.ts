@@ -11,7 +11,6 @@ Object.defineProperty(globalThis, "chrome", {
   value: {
     runtime: {
       id: "abcdefghijklmnopabcdefghijklmnop",
-      getURL: (path: string) => `chrome-extension://abcdefghijklmnopabcdefghijklmnop/${path}`,
       sendMessage: vi.fn(),
       onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
     },

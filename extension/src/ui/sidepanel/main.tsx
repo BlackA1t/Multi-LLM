@@ -4,4 +4,4 @@ import { createRoot } from "react-dom/client";
 import { ResearchApp } from "../shared/app";
 import "../../styles/tokens.css";
 
-createRoot(document.getElementById("root")!).render(<StrictMode><ResearchApp mode="sidepanel" /></StrictMode>);
+createRoot(document.getElementById("root")!).render(<StrictMode><ResearchApp /></StrictMode>);
