@@ -119,7 +119,7 @@ def test_additive_schema_migration_preserves_existing_session(tmp_path, old_vers
     assert service.get("123e4567-e89b-42d3-a456-426614174000").question == "Synthetic before migration"
     with sqlite3.connect(path) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert connection.execute("SELECT version FROM schema_identity").fetchone() == (5,)
+        assert connection.execute("SELECT version FROM schema_identity").fetchone() == (6,)
 
 
 def test_previous_manual_response_and_unavailable_task_are_readable(tmp_path):

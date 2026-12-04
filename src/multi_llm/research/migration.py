@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 
 SCHEMA_NAME = "multi-llm-research-v2"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 PROMPT_PROFILE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS research_prompt_profiles (
@@ -95,13 +95,25 @@ BASE_SCHEMA = (BASE_SCHEMA
                .replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ")
                .replace("INSERT INTO schema_identity", "INSERT OR IGNORE INTO schema_identity"))
 
+def _finish_prompt_profile_migration(connection: sqlite3.Connection) -> None:
+    # Called under the same BEGIN IMMEDIATE as the schema changes, including on fresh installs.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(research_prompt_profiles)")}
+    if "profile_revision" not in columns:
+        connection.execute(
+            """ALTER TABLE research_prompt_profiles ADD COLUMN profile_revision
+               INTEGER NOT NULL DEFAULT 1 CHECK(profile_revision IN (1, 2))"""
+        )
+    connection.execute("UPDATE schema_identity SET version = ? WHERE version < ?", (SCHEMA_VERSION, SCHEMA_VERSION))
+    connection.commit()
+
+
 def migrate(connection: sqlite3.Connection) -> None:
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not tables:
         try:
             connection.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA + SKIP_SCHEMA
-                                     + CANCELLATION_SCHEMA + ROSTER_SCHEMA + PROMPT_PROFILE_SCHEMA
-                                     + "\nUPDATE schema_identity SET version = 5;\nCOMMIT;")
+                                     + CANCELLATION_SCHEMA + ROSTER_SCHEMA + PROMPT_PROFILE_SCHEMA)
+            _finish_prompt_profile_migration(connection)
         except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -110,13 +122,13 @@ def migrate(connection: sqlite3.Connection) -> None:
     if "schema_identity" not in tables:
         raise RuntimeError("Legacy research database is unsupported; keep it as an archive and use research-v2.db")
     row = connection.execute("SELECT name, version FROM schema_identity").fetchone()
-    if row and row[0] == SCHEMA_NAME and row[1] in (1, 2, 3, 4):
+    if row and row[0] == SCHEMA_NAME and row[1] in (1, 2, 3, 4, 5):
         try:
             connection.executescript("BEGIN IMMEDIATE;\n" + (SKIP_SCHEMA if row[1] == 1 else "")
                                      + CANCELLATION_SCHEMA + ROSTER_SCHEMA + PROMPT_PROFILE_SCHEMA
                                      + "\nINSERT OR IGNORE INTO research_reviewer_rosters"
-                                       " SELECT session_id, 1 FROM research_sessions;"
-                                     + "\nUPDATE schema_identity SET version = 5 WHERE version IN (1, 2, 3, 4);\nCOMMIT;")
+                                       " SELECT session_id, 1 FROM research_sessions;")
+            _finish_prompt_profile_migration(connection)
         except Exception:
             if connection.in_transaction:
                 connection.rollback()

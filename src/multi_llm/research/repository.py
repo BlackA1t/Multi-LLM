@@ -44,15 +44,13 @@ from .provider_catalog import (
     CURRENT_REVIEWER_ROSTER, LEGACY_REVIEWER_PROVIDERS, PERPLEXITY_SEARCH_ASSIGNMENT,
     R0_ASSIGNMENTS, REVIEWER_ROSTERS,
 )
-from .synthesis import S1_TEMPLATE_VERSION, SynthesisInput, build_s1_package
+from .synthesis import SynthesisInput, build_s1_package
 from .reviewer import (
-    REVIEWER_TEMPLATE_VERSION,
     ReviewerS1Reference,
     build_reviewer_package,
 )
 from .finalization import (
     S2_CONTEXT_WARNING_BYTES,
-    S2_TEMPLATE_VERSION,
     S2ReviewInput,
     SkippedReview,
     build_s2_package,
@@ -162,16 +160,19 @@ class ResearchRepository:
             connection.execute(
                 "INSERT INTO research_reviewer_rosters VALUES (?, ?)", (session_id, CURRENT_REVIEWER_ROSTER),
             )
-            connection.execute("INSERT INTO research_prompt_profiles VALUES (?, 1)", (session_id,))
+            connection.execute(
+                "INSERT INTO research_prompt_profiles (session_id, profile_version, profile_revision) VALUES (?, 1, 2)",
+                (session_id,),
+            )
             row = connection.execute("SELECT * FROM research_sessions WHERE session_id = ?", (session_id,)).fetchone()
             return self._session(row)
 
     @staticmethod
-    def _uses_evidence_prompts(connection: sqlite3.Connection, session_id: UUID | str) -> bool:
-        # A session created before this migration keeps its original prompt profile.
-        return connection.execute(
-            "SELECT 1 FROM research_prompt_profiles WHERE session_id = ?", (str(session_id),),
-        ).fetchone() is not None
+    def _prompt_profile_revision(connection: sqlite3.Connection, session_id: UUID | str) -> int:
+        row = connection.execute(
+            "SELECT profile_revision FROM research_prompt_profiles WHERE session_id = ?", (str(session_id),),
+        ).fetchone()
+        return row["profile_revision"] if row else 0
 
     @staticmethod
     def _reviewer_roster(connection: sqlite3.Connection, session_id: UUID | str) -> tuple[str, ...]:
@@ -724,7 +725,8 @@ class ResearchRepository:
         if existing:
             return
         inputs = self._collect_s1_inputs(connection, session, gap_reason=gap_reason)
-        template_version = S1_TEMPLATE_VERSION if self._uses_evidence_prompts(connection, session["session_id"]) else 1
+        profile_revision = self._prompt_profile_revision(connection, session["session_id"])
+        template_version = (1, 2, 3)[profile_revision]
         package = build_s1_package(session["question"], inputs, template_version=template_version)
         task_ordinal = connection.execute(
             "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM research_tasks WHERE round_id = ?",
@@ -956,7 +958,8 @@ class ResearchRepository:
                 raise ResearchDomainError("DATABASE_ERROR", "Reviewer package set is incomplete")
             return
         inputs = self._reviewer_inputs(connection, s1.package_id)
-        template_version = REVIEWER_TEMPLATE_VERSION if self._uses_evidence_prompts(connection, session["session_id"]) else 1
+        profile_revision = self._prompt_profile_revision(connection, session["session_id"])
+        template_version = (1, 2, 3)[profile_revision]
         package = build_reviewer_package(session["question"], s1, inputs, template_version=template_version)
         for ordinal, provider_id in enumerate(roster):
             task_id = str(uuid4())
@@ -1178,8 +1181,9 @@ class ResearchRepository:
         roster = self._reviewer_roster(connection, session["session_id"])
         reviews, skips = self._current_review_inputs(connection, session, s1, roster)
         inputs = self._reviewer_inputs(connection, s1.package_id)
-        if self._uses_evidence_prompts(connection, session["session_id"]):
-            template_version = S2_TEMPLATE_VERSION
+        profile_revision = self._prompt_profile_revision(connection, session["session_id"])
+        if profile_revision:
+            template_version = (3, 4)[profile_revision - 1]
         else:
             template_version = 1 if roster == LEGACY_REVIEWER_PROVIDERS else 2
         package = build_s2_package(

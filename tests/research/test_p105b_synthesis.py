@@ -80,7 +80,7 @@ def test_s1_package_contains_fixed_order_full_text_and_provenance(tmp_path):
     advanced = _advance_s1(service, session.session_id)
     package = service.s1_package(session.session_id)
     assert advanced.phase == Phase.S1
-    assert package.template_version == 2
+    assert package.template_version == 3
     assert package.r0_complete is True and package.stale is False
     assert [item.provider_id for item in package.inputs] == [item.provider_id for item in R0_ASSIGNMENTS]
     assert [str(item.task_id) for item in package.inputs] == [str(task.task_id) for task in tasks]

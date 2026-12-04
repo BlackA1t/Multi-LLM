@@ -26,17 +26,17 @@ def test_evidence_grounded_templates_use_original_sources_and_independent_review
         inputs.append(SynthesisInput(index, key, None, f"task-{key}", "RECEIVED", key, 1,
                                      hashlib.sha256(content.encode()).hexdigest(), None, content))
     question = fixture["question"]
-    s1 = build_s1_package(question, inputs)
+    s1 = build_s1_package(question, inputs, template_version=2)
     reference = ReviewerS1Reference("s1", 1, hashlib.sha256(fixture["s1"].encode()).hexdigest(),
                                     "s1-package", s1.input_fingerprint, fixture["s1"])
-    review_package = build_reviewer_package(question, reference, inputs)
+    review_package = build_reviewer_package(question, reference, inputs, template_version=2)
     reviews = [S2ReviewInput(index, provider, f"task-{provider}", f"review-{provider}", 1,
                              hashlib.sha256(text.encode()).hexdigest(), f"package-{provider}", text)
                for index, (provider, text) in enumerate(zip(REVIEWER_PROVIDERS, fixture["reviews"], strict=True))]
-    s2 = build_s2_package(question, reference, reviews, inputs)
-    assert s1 == build_s1_package(question, inputs)
-    assert review_package == build_reviewer_package(question, reference, inputs)
-    assert s2 == build_s2_package(question, reference, reviews, inputs)
+    s2 = build_s2_package(question, reference, reviews, inputs, template_version=3)
+    assert s1 == build_s1_package(question, inputs, template_version=2)
+    assert review_package == build_reviewer_package(question, reference, inputs, template_version=2)
+    assert s2 == build_s2_package(question, reference, reviews, inputs, template_version=3)
     for package, version, instructions in (
         (s1, 2, S1_V2_INSTRUCTIONS), (review_package, 2, REVIEW_V2_INSTRUCTIONS), (s2, 3, S2_V3_INSTRUCTIONS),
     ):

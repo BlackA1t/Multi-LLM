@@ -23,14 +23,31 @@ def routes():
 
 
 async def test_parallel_run_and_storage(tmp_path):
-    adapters = {r.provider_id: FakeAdapter(r.provider_id, r.model_family_id, r.model_developer, delay=0.08) for r in routes()}
-    manager = RunManager(adapters, ZeroPaidPolicy(), QuotaManager(), Storage(tmp_path / "runs.db"))
-    started = asyncio.get_running_loop().time()
-    record = await manager.run("hello", routes(), live_flag=True)
-    elapsed = asyncio.get_running_loop().time() - started
+    assignments = routes()
+    arrived = set()
+    all_started = asyncio.Event()
+
+    class RendezvousAdapter(FakeAdapter):
+        async def generate(self, request):
+            arrived.add(self.provider_id)
+            if len(arrived) == len(assignments):
+                all_started.set()
+            # A sequential implementation cannot reach this gate for all adapters.
+            await asyncio.wait_for(all_started.wait(), timeout=5)
+            return await super().generate(request)
+
+    adapters = {r.provider_id: RendezvousAdapter(r.provider_id, r.model_family_id, r.model_developer, delay=0)
+                for r in assignments}
+    storage = Storage(tmp_path / "runs.db")
+    manager = RunManager(adapters, ZeroPaidPolicy(), QuotaManager(), storage)
+    record = await manager.run("hello", assignments, live_flag=True)
     assert record.status == RunStatus.SUCCESS
-    assert elapsed < 0.18
+    assert arrived == set(adapters)
     assert all(a.max_active == 1 for a in adapters.values())
+    with storage.connect() as db:
+        rows = db.execute("SELECT provider_id FROM results WHERE run_id = ?", (record.run_id,)).fetchall()
+    assert len(rows) == len(adapters)
+    assert {row["provider_id"] for row in rows} == set(adapters)
 
 
 async def test_partial_success_is_preserved(tmp_path):
