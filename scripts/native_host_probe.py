@@ -311,12 +311,14 @@ def main() -> int:
             review_tasks = [item for item in success(request(
                 process, "task.list", {"session_id": session_id}
             ))["items"] if item.get("kind") == "S1_REVIEW"]
-            if [item.get("provider_id") for item in review_tasks] != ["zai", "kimi", "mistral", "claude"]:
+            reviewer_ids = ["zai", "claude"]
+            if [item.get("provider_id") for item in review_tasks] != reviewer_ids:
                 raise RuntimeError("Independent reviewer set is incorrect")
             review_packages = success(request(
                 process, "review.package.list", {"session_id": session_id}
             ))["items"]
-            if len(review_packages) != 4 or any(item.get("stale") for item in review_packages):
+            if ([item.get("provider_id") for item in review_packages] != reviewer_ids
+                    or any(item.get("stale") for item in review_packages)):
                 raise RuntimeError("Current reviewer packages are missing or stale")
             if {item.get("template_version") for item in review_packages} != {3}:
                 raise RuntimeError("Review packages did not use the context coverage template")
@@ -355,11 +357,12 @@ def main() -> int:
                 "idempotency_key": str(uuid4()),
             }))
             if s2_phase.get("phase") != "S2":
-                raise RuntimeError("Four reviews did not open S2 finalization")
+                raise RuntimeError("Two reviews did not open S2 finalization")
             s2_package = success(request(process, "s2.package.get", {"session_id": session_id}))
             if s2_package.get("template_version") != 4:
                 raise RuntimeError("New S2 did not use the context coverage template")
-            if s2_package.get("stale") or len(s2_package.get("reviews", [])) != 4:
+            if (s2_package.get("stale") or s2_package.get("skipped_reviews")
+                    or [item.get("provider_id") for item in s2_package.get("reviews", [])] != reviewer_ids):
                 raise RuntimeError("S2 package provenance is incomplete or stale")
             s2_chunk = success(request(process, "s2.package.part.chunk", {
                 "session_id": session_id, "package_id": s2_package["package_id"],
@@ -401,8 +404,7 @@ def main() -> int:
             restored_responses = success(request(process, "response.list", {"session_id": session_id}))["items"]
             restored_s2 = success(request(process, "s2.package.get", {"session_id": session_id}))
             if (restored_done.get("phase") != "DONE" or restored_done.get("status") != "COMPLETED"
-                    or len(restored_responses) != 15 or restored_s2.get("package_id") != s2_package["package_id"]
-                    or restored_s2.get("part_count") != s2_package["part_count"]):
+                    or len(restored_responses) != 13 or restored_s2 != s2_package):
                 raise RuntimeError("Final Host restart did not restore the complete research history")
             stop_host(process)
         finally:
@@ -416,15 +418,15 @@ def main() -> int:
         "operations_checked": 35,
         "response_cancel_reimport": "PASS",
         "manual_skip_restore": "PASS",
-        "tasks_created": 15,
-        "results_received": 15,
+        "tasks_created": 13,
+        "results_received": len(restored_responses),
         "initial_advance_gate": "INVALID_PHASE",
         "confirmed_responses": 9,
         "final_phase": "DONE",
         "s1_package_parts": package["part_count"],
         "s1_import": "RECEIVED",
-        "reviewer_packages": 4,
-        "review_imports": 4,
+        "reviewer_packages": len(review_packages),
+        "review_imports": len(s2_package["reviews"]),
         "s2_package_parts": s2_package["part_count"],
         "s2_import": "COMPLETED",
         "legacy_pipeline": "REMOVED",

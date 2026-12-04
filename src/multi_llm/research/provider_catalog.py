@@ -3,9 +3,10 @@ from __future__ import annotations
 from .models import Assignment
 
 LEGACY_REVIEWER_PROVIDERS = ("deepseek", "grok", "gemini")
-REVIEWER_PROVIDERS = ("zai", "kimi", "mistral", "claude")
-REVIEWER_ROSTERS = {1: LEGACY_REVIEWER_PROVIDERS, 2: REVIEWER_PROVIDERS}
-CURRENT_REVIEWER_ROSTER = 2
+REVIEWER_PROVIDERS_V2 = ("zai", "kimi", "mistral", "claude")
+REVIEWER_PROVIDERS = ("zai", "claude")
+CURRENT_REVIEWER_ROSTER = 3
+REVIEWER_ROSTERS = {1: LEGACY_REVIEWER_PROVIDERS, 2: REVIEWER_PROVIDERS_V2, 3: REVIEWER_PROVIDERS}
 
 R0_ASSIGNMENTS: tuple[Assignment, ...] = (
     Assignment(provider_id="chatgpt", role="r0_chatgpt"),

@@ -328,12 +328,11 @@ describe("UI safety and feedback", () => {
       ],
       created_at: session.created_at,
     }]);
-    const reviewers = [reviewer, ...["kimi", "mistral", "claude"].map((id, index) => ({
-      ...reviewer, task_id: id, provider_id: id, ordinal: index + 1,
-    }))];
+    const reviewers = [reviewer, { ...reviewer, task_id: "claude", provider_id: "claude", ordinal: 1 }];
     render(<TaskList tasks={reviewers} phase="S1_REVIEW" tools={tools} />);
-    expect(screen.getByText("Независимая проверка S1: 0/4")).toBeVisible();
-    for (const label of ["Z.ai (GLM)", "Kimi", "Mistral", "Claude"]) expect(screen.getByText(label)).toBeVisible();
+    expect(screen.getByText("Независимая проверка S1: 0/2")).toBeVisible();
+    for (const label of ["Z.ai (GLM)", "Claude"]) expect(screen.getByText(label)).toBeVisible();
+    for (const label of ["Kimi", "Mistral"]) expect(screen.queryByText(label)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Показать пакеты" }));
     expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
     await user.click(screen.getAllByRole("button", { name: "Копировать" })[0]);
@@ -370,14 +369,25 @@ describe("UI safety and feedback", () => {
     expect(screen.queryByText("Независимая проверка S1: 3/3")).not.toBeInTheDocument();
   });
 
-  it.each([0, 1, 2, 3, 4])("shows the four-reviewer progress at %i received", (received) => {
-    const reviewers: ResearchTask[] = ["zai", "kimi", "mistral", "claude"].map((provider_id, ordinal) => ({
+  it.each([0, 1, 2])("shows the two-reviewer progress at %i received", (received) => {
+    const reviewers: ResearchTask[] = ["zai", "claude"].map((provider_id, ordinal) => ({
       ...task, task_id: provider_id, provider_id, ordinal,
       phase: "S1_REVIEW", kind: "S1_REVIEW", status: ordinal < received ? "RECEIVED" : "PROMPT_READY",
     }));
     render(<TaskList tasks={reviewers} phase="S1_REVIEW" />);
-    expect(screen.getByText(`Независимая проверка S1: ${received}/4`)).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent(`Обработано: ${received}/4`);
+    expect(screen.getByText(`Независимая проверка S1: ${received}/2`)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(`Обработано: ${received}/2`);
+  });
+
+  it("shows a historical roster with two received and two skipped", () => {
+    const reviewers: ResearchTask[] = ["zai", "kimi", "mistral", "claude"].map((provider_id, ordinal) => ({
+      ...task, task_id: provider_id, provider_id, ordinal, phase: "S1_REVIEW", kind: "S1_REVIEW",
+      status: provider_id === "kimi" || provider_id === "mistral" ? "SKIPPED_WITH_REASON" : "RECEIVED",
+    }));
+    render(<TaskList tasks={reviewers} phase="S1_REVIEW" />);
+    expect(screen.getByText("Независимая проверка S1: 2/4")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Обработано: 4/4");
+    for (const label of ["Kimi", "Mistral"]) expect(screen.getByText(label)).toBeVisible();
   });
 
   it("shows S2 provenance, context warning, and sequential copy progress", async () => {

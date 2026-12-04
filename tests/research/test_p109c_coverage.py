@@ -8,7 +8,7 @@ from multi_llm.research.coverage_prompts import REVIEW_V3_INSTRUCTIONS, S1_V3_IN
 from multi_llm.research.finalization import S2ReviewInput, build_s2_package
 from multi_llm.research.migration import BASE_SCHEMA, CANCELLATION_SCHEMA, PROMPT_PROFILE_SCHEMA, ROSTER_SCHEMA, SKIP_SCHEMA
 from multi_llm.research.models import TaskKind
-from multi_llm.research.provider_catalog import REVIEWER_PROVIDERS
+from multi_llm.research.provider_catalog import REVIEWER_PROVIDERS, REVIEWER_PROVIDERS_V2
 from multi_llm.research.reviewer import ReviewerS1Reference, build_reviewer_package
 from multi_llm.research.synthesis import SynthesisInput, build_s1_package
 from tests.research.test_p105b_synthesis import _advance_s1, _upload
@@ -33,11 +33,12 @@ def comparison_packages(*, versions: tuple[int, int, int]):
     ref = ReviewerS1Reference("s1", 1, _sha(fixture["s1"]), "s1-package", s1.input_fingerprint, fixture["s1"])
     review = build_reviewer_package(fixture["question"], ref, inputs, template_version=versions[1])
     reviews = []
-    for index, provider in enumerate(REVIEWER_PROVIDERS):
+    for index, provider in enumerate(REVIEWER_PROVIDERS_V2):
         text = fixture["reviews"][provider]
         reviews.append(S2ReviewInput(index, provider, f"task-review-{provider}", f"review-{provider}", 1,
                                      _sha(text), f"review-package-{provider}", text))
-    s2 = build_s2_package(fixture["question"], ref, reviews, inputs, template_version=versions[2])
+    s2 = build_s2_package(fixture["question"], ref, reviews, inputs,
+                          roster=REVIEWER_PROVIDERS_V2, template_version=versions[2])
     return (s1, review, s2), fixture
 
 
@@ -93,7 +94,7 @@ def test_schema_five_session_keeps_profile_and_new_session_selects_coverage(tmp_
     service = ResearchSessionService(database)
     new = service.create(question="Synthetic new prompt", idempotency_key="new")
 
-    def finish(session_id, versions):
+    def finish(session_id, versions, roster):
         service.start(session_id, expected_revision=0, idempotency_key=f"{session_id}-start")
         for task in service.list_tasks(session_id):
             if task.kind == TaskKind.R0_RESPONSE:
@@ -104,7 +105,7 @@ def test_schema_five_session_keeps_profile_and_new_session_selects_coverage(tmp_
         receipt = _upload(service, session_id, s1, "Synthetic S1", f"{session_id}-upload-s1")
         service.advance(session_id, expected_revision=receipt.session_revision, idempotency_key=f"{session_id}-review")
         reviewer_packages = service.reviewer_packages(session_id)
-        assert tuple(package.provider_id for package in reviewer_packages) == REVIEWER_PROVIDERS
+        assert tuple(package.provider_id for package in reviewer_packages) == roster
         assert {package.template_version for package in reviewer_packages} == {versions[1]}
         assert len({package.package_sha256 for package in reviewer_packages}) == 1
         for task in service.list_tasks(session_id):
@@ -116,9 +117,9 @@ def test_schema_five_session_keeps_profile_and_new_session_selects_coverage(tmp_
         assert not s1_package.stale and not s2_package.stale
         return s1_package, reviewer_packages, s2_package
 
-    old_packages = finish(old_id, (2, 2, 3))
+    old_packages = finish(old_id, (2, 2, 3), REVIEWER_PROVIDERS_V2)
     new_id = str(new.session_id)
-    new_packages = finish(new_id, (3, 3, 4))
+    new_packages = finish(new_id, (3, 3, 4), REVIEWER_PROVIDERS)
     service = ResearchSessionService(database)
     for session_id, expected in ((old_id, old_packages), (new_id, new_packages)):
         assert (service.s1_package(session_id), service.reviewer_packages(session_id),

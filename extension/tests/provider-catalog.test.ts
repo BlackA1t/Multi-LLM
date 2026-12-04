@@ -4,7 +4,9 @@ import { openOfficialProvider, providerById, PROVIDERS } from "../src/state/prov
 
 describe("reviewer web chat links", () => {
   it("uses unique fixed HTTPS destinations without prompt data", () => {
-    expect(PROVIDERS).toHaveLength(13);
+    expect(PROVIDERS).toHaveLength(11);
+    expect(PROVIDERS.map(({ id }) => id)).not.toContain("kimi");
+    expect(PROVIDERS.map(({ id }) => id)).not.toContain("mistral");
     expect(new Set(PROVIDERS.map(({ id }) => id)).size).toBe(PROVIDERS.length);
     for (const { officialUrl } of PROVIDERS) {
       const url = new URL(officialUrl);

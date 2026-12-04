@@ -74,6 +74,7 @@ def test_s2_package_has_fixed_immutable_complete_deterministic_inputs(tmp_path):
     assert s2.phase == Phase.S2
     package = service.s2_package(review.session_id)
     assert [item.provider_id for item in package.reviews] == list(REVIEWER_PROVIDERS)
+    assert not package.skipped_reviews
     assert [item.result_id for item in package.reviews] == [item.response.result_id for item in receipts]
     assert [item.result_version for item in package.reviews] == [1] * len(REVIEWER_PROVIDERS)
     assert package.template_version == 4
@@ -88,6 +89,7 @@ def test_s2_package_has_fixed_immutable_complete_deterministic_inputs(tmp_path):
     review_block = text.split("INDEPENDENT REVIEWS", 1)[1].split("IMMUTABLE R0/PERPLEXITY MANIFEST", 1)[0]
     offsets = [review_block.index(f'"provider_id": "{provider}"') for provider in REVIEWER_PROVIDERS]
     assert offsets == sorted(offsets)
+    assert "kimi" not in text.lower() and "mistral" not in text.lower()
     assert "no material objections" in text
     assert "Perplexity source" in text
     assert "full original answer" in text

@@ -15,13 +15,18 @@ export const PROVIDERS: readonly ProviderDefinition[] = Object.freeze([
   { id: "gemini", label: "Gemini", officialUrl: "https://gemini.google.com/" },
   { id: "copilot", label: "Copilot", officialUrl: "https://copilot.microsoft.com/" },
   { id: "zai", label: "Z.ai (GLM)", officialUrl: "https://chat.z.ai/" },
-  { id: "kimi", label: "Kimi", officialUrl: "https://www.kimi.com/" },
-  { id: "mistral", label: "Mistral", officialUrl: "https://chat.mistral.ai/" },
   { id: "claude", label: "Claude", officialUrl: "https://claude.ai/" },
 ]);
 
+// Existing roster v2 tasks retain their labels and manual links, including in unfinished sessions.
+const HISTORICAL_REVIEWERS: readonly ProviderDefinition[] = [
+  { id: "kimi", label: "Kimi", officialUrl: "https://www.kimi.com/" },
+  { id: "mistral", label: "Mistral", officialUrl: "https://chat.mistral.ai/" },
+];
+
 export function providerById(id: string | null): ProviderDefinition | undefined {
-  return PROVIDERS.find((provider) => provider.id === id);
+  return PROVIDERS.find((provider) => provider.id === id)
+    ?? HISTORICAL_REVIEWERS.find((provider) => provider.id === id);
 }
 
 export function openOfficialProvider(id: string): void {

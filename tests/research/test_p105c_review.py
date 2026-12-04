@@ -76,7 +76,7 @@ def test_review_requires_received_current_s1_and_creates_exact_fixed_set(tmp_pat
     tasks = [task for task in service.list_tasks(session.session_id)
              if task.kind == TaskKind.S1_REVIEW]
     assert [task.provider_id for task in tasks] == list(REVIEWER_PROVIDERS)
-    assert tuple(REVIEWER_PROVIDERS) == ("zai", "kimi", "mistral", "claude")
+    assert REVIEWER_PROVIDERS == ("zai", "claude")
     assert {task.provider_id for task in tasks}.isdisjoint(item.provider_id for item in R0_ASSIGNMENTS)
     assert all(task.role == "s1_reviewer" and task.status == TaskStatus.PROMPT_READY for task in tasks)
     assert {task.kind for task in service.list_tasks(session.session_id)} <= {
@@ -125,7 +125,7 @@ def test_packages_are_complete_deterministic_isolated_and_idempotent(tmp_path):
                == [assignment.provider_id for assignment in R0_ASSIGNMENTS] + ["perplexity"]
                for item in packages)
     texts = [_package_text(service, package) for package in packages]
-    assert texts[0] == texts[1] == texts[2]
+    assert len(set(texts)) == 1
     for index in range(8):
         assert f"full original answer {R0_ASSIGNMENTS[index].provider_id} #{index}" in texts[0]
     assert "Perplexity source" in texts[0] and "S1 complete report" in texts[0]

@@ -5,13 +5,13 @@ import pytest
 from multi_llm.research import ResearchSessionService
 from multi_llm.research.migration import BASE_SCHEMA, CANCELLATION_SCHEMA, ROSTER_SCHEMA, SKIP_SCHEMA
 from multi_llm.research.models import Phase, SessionStatus, TaskKind
-from multi_llm.research.provider_catalog import LEGACY_REVIEWER_PROVIDERS, REVIEWER_PROVIDERS
+from multi_llm.research.provider_catalog import LEGACY_REVIEWER_PROVIDERS, REVIEWER_PROVIDERS_V2
 from tests.research.test_p105b_synthesis import _advance_s1, _complete_r0, _upload
 from tests.research.test_p105c_review import _package_text
 from tests.research.test_p105d_finalization import _advance_s2, _complete_reviews, _s2_text
 
 
-@pytest.mark.parametrize("old_schema,roster", [(3, LEGACY_REVIEWER_PROVIDERS), (4, REVIEWER_PROVIDERS)])
+@pytest.mark.parametrize("old_schema,roster", [(3, LEGACY_REVIEWER_PROVIDERS), (4, REVIEWER_PROVIDERS_V2)])
 def test_legacy_draft_keeps_roster_and_completed_artifacts_survive_restart(tmp_path, old_schema, roster):
     database = tmp_path / "synthetic.db"
     session_id = str(uuid4())
@@ -64,6 +64,5 @@ def test_legacy_draft_keeps_roster_and_completed_artifacts_survive_restart(tmp_p
     assert _s2_text(service, old_s2) == old_text
     with sqlite3.connect(database) as connection:
         assert dict(connection.execute("SELECT session_id, roster_version FROM research_reviewer_rosters")) == {
-            session_id: old_schema - 2, str(new.session_id): 2,
+            session_id: old_schema - 2, str(new.session_id): 3,
         }
-    assert len(REVIEWER_PROVIDERS) == 4

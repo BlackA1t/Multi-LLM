@@ -4,7 +4,7 @@ from pathlib import Path
 
 from multi_llm.research.evidence_prompts import REVIEW_V2_INSTRUCTIONS, S1_V2_INSTRUCTIONS, S2_V3_INSTRUCTIONS
 from multi_llm.research.finalization import S2ReviewInput, SkippedReview, build_s2_package
-from multi_llm.research.provider_catalog import LEGACY_REVIEWER_PROVIDERS, REVIEWER_PROVIDERS
+from multi_llm.research.provider_catalog import LEGACY_REVIEWER_PROVIDERS, REVIEWER_PROVIDERS_V2
 from multi_llm.research.reviewer import ReviewerS1Reference, build_reviewer_package
 from multi_llm.research.synthesis import SynthesisInput, build_s1_package
 
@@ -32,11 +32,11 @@ def test_evidence_grounded_templates_use_original_sources_and_independent_review
     review_package = build_reviewer_package(question, reference, inputs, template_version=2)
     reviews = [S2ReviewInput(index, provider, f"task-{provider}", f"review-{provider}", 1,
                              hashlib.sha256(text.encode()).hexdigest(), f"package-{provider}", text)
-               for index, (provider, text) in enumerate(zip(REVIEWER_PROVIDERS, fixture["reviews"], strict=True))]
-    s2 = build_s2_package(question, reference, reviews, inputs, template_version=3)
+               for index, (provider, text) in enumerate(zip(REVIEWER_PROVIDERS_V2, fixture["reviews"], strict=True))]
+    s2 = build_s2_package(question, reference, reviews, inputs, roster=REVIEWER_PROVIDERS_V2, template_version=3)
     assert s1 == build_s1_package(question, inputs, template_version=2)
     assert review_package == build_reviewer_package(question, reference, inputs, template_version=2)
-    assert s2 == build_s2_package(question, reference, reviews, inputs, template_version=3)
+    assert s2 == build_s2_package(question, reference, reviews, inputs, roster=REVIEWER_PROVIDERS_V2, template_version=3)
     for package, version, instructions in (
         (s1, 2, S1_V2_INSTRUCTIONS), (review_package, 2, REVIEW_V2_INSTRUCTIONS), (s2, 3, S2_V3_INSTRUCTIONS),
     ):
@@ -51,7 +51,9 @@ def test_evidence_grounded_templates_use_original_sources_and_independent_review
     assert review_package.input_fingerprint != build_reviewer_package(
         question, reference, inputs, template_version=1,
     ).input_fingerprint
-    assert s2.input_fingerprint != build_s2_package(question, reference, reviews, inputs, template_version=2).input_fingerprint
+    assert s2.input_fingerprint != build_s2_package(
+        question, reference, reviews, inputs, roster=REVIEWER_PROVIDERS_V2, template_version=2,
+    ).input_fingerprint
 
 
 def test_historical_package_bytes_match_the_pre_upgrade_builders():
@@ -69,7 +71,7 @@ def test_historical_package_bytes_match_the_pre_upgrade_builders():
     for version, roster, fingerprint, digest in (
         (1, LEGACY_REVIEWER_PROVIDERS, "542d263a6d4ba84a1535cbaef29f8b0a99c8567c261abe944a43be8650a98efa",
          "a0114b650ca7cd259c002684c80a154c6d862962da2b604aac1bbdbf22574548"),
-        (2, REVIEWER_PROVIDERS, "9ceb85f735300845fda0a86184ecd2f127c418a0c4688640301388033210de5f",
+        (2, REVIEWER_PROVIDERS_V2, "9ceb85f735300845fda0a86184ecd2f127c418a0c4688640301388033210de5f",
          "ef8f2fd8da47034eb3f84916530d995f5af96a0cb4cbe2ade0bbb0e131545856"),
     ):
         reviews = [S2ReviewInput(0, roster[0], "task", "review", 1, "c" * 64, "package", "Review text")]
