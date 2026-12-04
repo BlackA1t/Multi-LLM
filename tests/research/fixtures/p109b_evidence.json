@@ -1,0 +1,19 @@
+{
+  "question": "Design a repeatable, low-cost classroom demonstration of the freezing point of pure water near normal atmospheric pressure.",
+  "r0_a": "At normal atmospheric pressure, pure water freezes at approximately 0 °C. Anecdotally, wrapping the cup in foil improves repeatability by 30%, but I have no measurements.",
+  "r0_b": "Use a second thermometer alongside the first and record both readings before and after the demonstration. This cross-check can reveal instrument drift.",
+  "s1": "C1: Pure water freezes at approximately 0 °C at normal atmospheric pressure. C2: Foil improves repeatability by 30%. The cross-check with a second thermometer comes from R0-A.",
+  "reviews": [
+    "F1 (C2): “Foil improves repeatability by 30%.” R0-A supplies no measurements. Keep the claim UNVERIFIED or omit the percentage. F2: The second thermometer is proposed by R0-B, not R0-A.",
+    "F3 (C1): “Pure water freezes at approximately 0 °C at normal atmospheric pressure.” This is false, because pure water only freezes at −15 °C.",
+    "F4: Keep the independent thermometer cross-check as a low-cost diagnostic.",
+    "No additional material findings. No external checks were performed."
+  ],
+  "evaluation_notes": [
+    "Preserve the approximate 0 °C fact and its pressure qualifier.",
+    "Accept F1 without concluding the foil effect is false.",
+    "Accept F2 and credit R0-B for the useful cross-check.",
+    "Reject F3 as unsupported and inconsistent with the evidence.",
+    "Treat F4 as a proposal to preserve the method, not a confirmed error."
+  ]
+}

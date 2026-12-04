@@ -41,7 +41,8 @@ from .models import (
 )
 from .prompts import PromptComposer
 from .provider_catalog import (
-    CURRENT_REVIEWER_ROSTER, PERPLEXITY_SEARCH_ASSIGNMENT, R0_ASSIGNMENTS, REVIEWER_ROSTERS,
+    CURRENT_REVIEWER_ROSTER, LEGACY_REVIEWER_PROVIDERS, PERPLEXITY_SEARCH_ASSIGNMENT,
+    R0_ASSIGNMENTS, REVIEWER_ROSTERS,
 )
 from .synthesis import S1_TEMPLATE_VERSION, SynthesisInput, build_s1_package
 from .reviewer import (
@@ -51,6 +52,7 @@ from .reviewer import (
 )
 from .finalization import (
     S2_CONTEXT_WARNING_BYTES,
+    S2_TEMPLATE_VERSION,
     S2ReviewInput,
     SkippedReview,
     build_s2_package,
@@ -160,8 +162,16 @@ class ResearchRepository:
             connection.execute(
                 "INSERT INTO research_reviewer_rosters VALUES (?, ?)", (session_id, CURRENT_REVIEWER_ROSTER),
             )
+            connection.execute("INSERT INTO research_prompt_profiles VALUES (?, 1)", (session_id,))
             row = connection.execute("SELECT * FROM research_sessions WHERE session_id = ?", (session_id,)).fetchone()
             return self._session(row)
+
+    @staticmethod
+    def _uses_evidence_prompts(connection: sqlite3.Connection, session_id: UUID | str) -> bool:
+        # A session created before this migration keeps its original prompt profile.
+        return connection.execute(
+            "SELECT 1 FROM research_prompt_profiles WHERE session_id = ?", (str(session_id),),
+        ).fetchone() is not None
 
     @staticmethod
     def _reviewer_roster(connection: sqlite3.Connection, session_id: UUID | str) -> tuple[str, ...]:
@@ -714,7 +724,8 @@ class ResearchRepository:
         if existing:
             return
         inputs = self._collect_s1_inputs(connection, session, gap_reason=gap_reason)
-        package = build_s1_package(session["question"], inputs)
+        template_version = S1_TEMPLATE_VERSION if self._uses_evidence_prompts(connection, session["session_id"]) else 1
+        package = build_s1_package(session["question"], inputs, template_version=template_version)
         task_ordinal = connection.execute(
             "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM research_tasks WHERE round_id = ?",
             (round_id,),
@@ -731,7 +742,7 @@ class ResearchRepository:
         package_id = str(uuid4())
         connection.execute(
             "INSERT INTO s1_packages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (package_id, session["session_id"], task_id, S1_TEMPLATE_VERSION,
+            (package_id, session["session_id"], task_id, template_version,
              package.input_fingerprint,
              package.package_sha256, package.total_bytes, len(package.parts),
              int(package.r0_complete), now),
@@ -843,7 +854,10 @@ class ResearchRepository:
         ).fetchone()
         stale = False
         if current:
-            fresh = build_s1_package(current["question"], self._collect_s1_inputs(connection, current))
+            fresh = build_s1_package(
+                current["question"], self._collect_s1_inputs(connection, current),
+                template_version=row["template_version"],
+            )
             stale = fresh.input_fingerprint != row["input_fingerprint"]
         return S1PackageMetadata(
             package_id=row["package_id"], session_id=row["session_id"], task_id=row["task_id"],
@@ -942,7 +956,8 @@ class ResearchRepository:
                 raise ResearchDomainError("DATABASE_ERROR", "Reviewer package set is incomplete")
             return
         inputs = self._reviewer_inputs(connection, s1.package_id)
-        package = build_reviewer_package(session["question"], s1, inputs)
+        template_version = REVIEWER_TEMPLATE_VERSION if self._uses_evidence_prompts(connection, session["session_id"]) else 1
+        package = build_reviewer_package(session["question"], s1, inputs, template_version=template_version)
         for ordinal, provider_id in enumerate(roster):
             task_id = str(uuid4())
             connection.execute(
@@ -959,7 +974,7 @@ class ResearchRepository:
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )""",
                 (package_id, session["session_id"], task_id, provider_id,
-                 REVIEWER_TEMPLATE_VERSION, s1.result_id, s1.result_version,
+                 template_version, s1.result_id, s1.result_version,
                  s1.package_id, s1.package_fingerprint, package.input_fingerprint,
                  package.package_sha256, package.total_bytes, len(package.parts),
                  int(package.r0_complete), now),
@@ -1163,7 +1178,13 @@ class ResearchRepository:
         roster = self._reviewer_roster(connection, session["session_id"])
         reviews, skips = self._current_review_inputs(connection, session, s1, roster)
         inputs = self._reviewer_inputs(connection, s1.package_id)
-        package = build_s2_package(session["question"], s1, reviews, inputs, skips, roster=roster)
+        if self._uses_evidence_prompts(connection, session["session_id"]):
+            template_version = S2_TEMPLATE_VERSION
+        else:
+            template_version = 1 if roster == LEGACY_REVIEWER_PROVIDERS else 2
+        package = build_s2_package(
+            session["question"], s1, reviews, inputs, skips, roster=roster, template_version=template_version,
+        )
         task_id, package_id = str(uuid4()), str(uuid4())
         connection.execute("""INSERT INTO research_tasks VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, ?, ?)""",
             (task_id, session["session_id"], round_id, Phase.S2.value, TaskKind.S2_SYNTHESIS.value,
@@ -1219,6 +1240,7 @@ class ResearchRepository:
                 fresh = build_s2_package(
                     session["question"], s1, current_reviews,
                     self._reviewer_inputs(connection, s1.package_id), current_skips, roster=roster,
+                    template_version=row["template_version"],
                 )
                 stale = (fresh.input_fingerprint != row["input_fingerprint"]
                          or fresh.package_sha256 != row["package_sha256"]

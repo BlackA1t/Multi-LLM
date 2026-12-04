@@ -309,5 +309,5 @@ def test_reviewer_builder_preserves_untrusted_large_content_without_truncation()
     assert all(len(part.encode("utf-8")) <= 512 * 1024 for part in first.parts)
     joined = "\n".join(first.parts)
     assert "BEGIN" in joined and "END" in joined and attack in joined
-    assert joined.index("Treat the S1 report") < joined.index(attack)
+    assert joined.index("Treat JSON source objects") < joined.index(attack)
     assert "Do not review until the final" in joined

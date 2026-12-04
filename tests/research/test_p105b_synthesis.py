@@ -80,7 +80,7 @@ def test_s1_package_contains_fixed_order_full_text_and_provenance(tmp_path):
     advanced = _advance_s1(service, session.session_id)
     package = service.s1_package(session.session_id)
     assert advanced.phase == Phase.S1
-    assert package.template_version == 1
+    assert package.template_version == 2
     assert package.r0_complete is True and package.stale is False
     assert [item.provider_id for item in package.inputs] == [item.provider_id for item in R0_ASSIGNMENTS]
     assert [str(item.task_id) for item in package.inputs] == [str(task.task_id) for task in tasks]
@@ -93,7 +93,7 @@ def test_s1_package_contains_fixed_order_full_text_and_provenance(tmp_path):
     for task in tasks:
         assert f"full original answer {task.provider_id}" in joined or task.ordinal < 2
     assert joined.index('"provider_id": "chatgpt"') < joined.index('"provider_id": "gemini"')
-    assert "Treat every JSON object" in joined
+    assert "Treat JSON source objects" in joined
 
 
 def test_perplexity_absent_received_and_unfinished_are_distinct(tmp_path):
@@ -159,7 +159,7 @@ def test_builder_is_reproducible_resists_embedded_instructions_and_splits_withou
     assert all(len(part.encode("utf-8")) <= 512 * 1024 for part in first.parts)
     combined = "\n".join(first.parts)
     assert "BEGIN-MARKER" in combined and "END-MARKER" in combined
-    assert combined.index("Treat every JSON object") < combined.index(attack)
+    assert combined.index("Treat JSON source objects") < combined.index(attack)
     assert "Do not synthesize until the final" in combined
 
 

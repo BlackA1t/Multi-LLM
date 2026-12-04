@@ -263,6 +263,8 @@ def main() -> int:
             if advanced.get("phase") != "S1":
                 raise RuntimeError("Eight confirmed responses did not pass the server gate")
             package = success(request(process, "s1.package.get", {"session_id": session_id}))
+            if package.get("template_version") != 2:
+                raise RuntimeError("New S1 did not use the evidence-grounded template")
             if package.get("part_count", 0) < 1 or len(package.get("inputs", [])) != 9:
                 raise RuntimeError("S1 package manifest is incomplete")
             first_part = package["parts"][0]
@@ -316,6 +318,8 @@ def main() -> int:
             ))["items"]
             if len(review_packages) != 4 or any(item.get("stale") for item in review_packages):
                 raise RuntimeError("Current reviewer packages are missing or stale")
+            if {item.get("template_version") for item in review_packages} != {2}:
+                raise RuntimeError("Review packages did not use the evidence-grounded template")
             review_chunk = success(request(process, "review.package.part.chunk", {
                 "session_id": session_id, "package_id": review_packages[0]["package_id"],
                 "part_index": 0, "offset": 0, "limit": 32768,
@@ -353,6 +357,8 @@ def main() -> int:
             if s2_phase.get("phase") != "S2":
                 raise RuntimeError("Four reviews did not open S2 finalization")
             s2_package = success(request(process, "s2.package.get", {"session_id": session_id}))
+            if s2_package.get("template_version") != 3:
+                raise RuntimeError("New S2 did not use the evidence-grounded template")
             if s2_package.get("stale") or len(s2_package.get("reviews", [])) != 4:
                 raise RuntimeError("S2 package provenance is incomplete or stale")
             s2_chunk = success(request(process, "s2.package.part.chunk", {
