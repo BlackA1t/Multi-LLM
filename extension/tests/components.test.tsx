@@ -301,7 +301,7 @@ describe("UI safety and feedback", () => {
   it("shows independent reviewer progress and sequential package copy", async () => {
     const user = userEvent.setup();
     const reviewer: ResearchTask = {
-      ...task, phase: "S1_REVIEW", kind: "S1_REVIEW", provider_id: "deepseek",
+      ...task, phase: "S1_REVIEW", kind: "S1_REVIEW", provider_id: "zai",
       role: "s1_reviewer",
     };
     const tools = taskTools();
@@ -309,7 +309,7 @@ describe("UI safety and feedback", () => {
       package_id: "523e4567-e89b-42d3-a456-426614174000",
       session_id: session.session_id,
       task_id: reviewer.task_id,
-      provider_id: "deepseek",
+      provider_id: "zai",
       template_version: 1,
       s1_result_id: "623e4567-e89b-42d3-a456-426614174000",
       s1_result_version: 1,
@@ -328,8 +328,12 @@ describe("UI safety and feedback", () => {
       ],
       created_at: session.created_at,
     }]);
-    render(<TaskList tasks={[reviewer]} phase="S1_REVIEW" tools={tools} />);
-    expect(screen.getByText("Независимая проверка S1: 0/3")).toBeVisible();
+    const reviewers = [reviewer, ...["kimi", "mistral", "claude"].map((id, index) => ({
+      ...reviewer, task_id: id, provider_id: id, ordinal: index + 1,
+    }))];
+    render(<TaskList tasks={reviewers} phase="S1_REVIEW" tools={tools} />);
+    expect(screen.getByText("Независимая проверка S1: 0/4")).toBeVisible();
+    for (const label of ["Z.ai (GLM)", "Kimi", "Mistral", "Claude"]) expect(screen.getByText(label)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Показать пакеты" }));
     expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
     await user.click(screen.getAllByRole("button", { name: "Копировать" })[0]);
@@ -366,6 +370,16 @@ describe("UI safety and feedback", () => {
     expect(screen.queryByText("Независимая проверка S1: 3/3")).not.toBeInTheDocument();
   });
 
+  it.each([0, 1, 2, 3, 4])("shows the four-reviewer progress at %i received", (received) => {
+    const reviewers: ResearchTask[] = ["zai", "kimi", "mistral", "claude"].map((provider_id, ordinal) => ({
+      ...task, task_id: provider_id, provider_id, ordinal,
+      phase: "S1_REVIEW", kind: "S1_REVIEW", status: ordinal < received ? "RECEIVED" : "PROMPT_READY",
+    }));
+    render(<TaskList tasks={reviewers} phase="S1_REVIEW" />);
+    expect(screen.getByText(`Независимая проверка S1: ${received}/4`)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(`Обработано: ${received}/4`);
+  });
+
   it("shows S2 provenance, context warning, and sequential copy progress", async () => {
     const user = userEvent.setup();
     const s2Task: ResearchTask = {
@@ -388,8 +402,11 @@ describe("UI safety and feedback", () => {
       r0_complete: false,
       stale: false,
       context_warning: true,
-      reviews: [{ ordinal: 0, provider_id: "deepseek", task_id: "review", result_id: "result",
+      reviews: [{ ordinal: 0, provider_id: "zai", task_id: "review", result_id: "result",
         result_version: 1, sha256: "c".repeat(64), reviewer_package_id: "package" }], inputs: [],
+      skipped_reviews: ["kimi", "mistral", "claude"].map((provider_id, index) => ({
+        ordinal: index + 1, provider_id, task_id: provider_id, reason: "Synthetic skip", skipped_at: session.created_at,
+      })),
       parts: [
         { part_index: 0, prompt_id: "s20", size_bytes: 500_000, sha256: "c".repeat(64) },
         { part_index: 1, prompt_id: "s21", size_bytes: 400_000, sha256: "d".repeat(64) },
@@ -398,7 +415,7 @@ describe("UI safety and feedback", () => {
     });
     render(<TaskList tasks={[s2Task]} phase="S2" tools={tools} />);
     await user.click(screen.getByRole("button", { name: "Показать пакет S2" }));
-    expect(screen.getByText(/S1 v2 · 1\/3 рецензий · Частичный R0/)).toBeVisible();
+    expect(screen.getByText(/S1 v2 · 1\/4 рецензий · Частичный R0/)).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("деление на части не гарантирует");
     expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
     await user.click(screen.getAllByRole("button", { name: "Копировать" })[0]);

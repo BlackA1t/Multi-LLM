@@ -309,12 +309,12 @@ def main() -> int:
             review_tasks = [item for item in success(request(
                 process, "task.list", {"session_id": session_id}
             ))["items"] if item.get("kind") == "S1_REVIEW"]
-            if [item.get("provider_id") for item in review_tasks] != ["deepseek", "grok", "gemini"]:
+            if [item.get("provider_id") for item in review_tasks] != ["zai", "kimi", "mistral", "claude"]:
                 raise RuntimeError("Independent reviewer set is incorrect")
             review_packages = success(request(
                 process, "review.package.list", {"session_id": session_id}
             ))["items"]
-            if len(review_packages) != 3 or any(item.get("stale") for item in review_packages):
+            if len(review_packages) != 4 or any(item.get("stale") for item in review_packages):
                 raise RuntimeError("Current reviewer packages are missing or stale")
             review_chunk = success(request(process, "review.package.part.chunk", {
                 "session_id": session_id, "package_id": review_packages[0]["package_id"],
@@ -351,9 +351,9 @@ def main() -> int:
                 "idempotency_key": str(uuid4()),
             }))
             if s2_phase.get("phase") != "S2":
-                raise RuntimeError("Three reviews did not open S2 finalization")
+                raise RuntimeError("Four reviews did not open S2 finalization")
             s2_package = success(request(process, "s2.package.get", {"session_id": session_id}))
-            if s2_package.get("stale") or len(s2_package.get("reviews", [])) != 3:
+            if s2_package.get("stale") or len(s2_package.get("reviews", [])) != 4:
                 raise RuntimeError("S2 package provenance is incomplete or stale")
             s2_chunk = success(request(process, "s2.package.part.chunk", {
                 "session_id": session_id, "package_id": s2_package["package_id"],
@@ -395,7 +395,7 @@ def main() -> int:
             restored_responses = success(request(process, "response.list", {"session_id": session_id}))["items"]
             restored_s2 = success(request(process, "s2.package.get", {"session_id": session_id}))
             if (restored_done.get("phase") != "DONE" or restored_done.get("status") != "COMPLETED"
-                    or len(restored_responses) != 14 or restored_s2.get("package_id") != s2_package["package_id"]
+                    or len(restored_responses) != 15 or restored_s2.get("package_id") != s2_package["package_id"]
                     or restored_s2.get("part_count") != s2_package["part_count"]):
                 raise RuntimeError("Final Host restart did not restore the complete research history")
             stop_host(process)
@@ -410,14 +410,15 @@ def main() -> int:
         "operations_checked": 35,
         "response_cancel_reimport": "PASS",
         "manual_skip_restore": "PASS",
-        "tasks_created": 14,
+        "tasks_created": 15,
+        "results_received": 15,
         "initial_advance_gate": "INVALID_PHASE",
         "confirmed_responses": 9,
         "final_phase": "DONE",
         "s1_package_parts": package["part_count"],
         "s1_import": "RECEIVED",
-        "reviewer_packages": 3,
-        "review_imports": 3,
+        "reviewer_packages": 4,
+        "review_imports": 4,
         "s2_package_parts": s2_package["part_count"],
         "s2_import": "COMPLETED",
         "legacy_pipeline": "REMOVED",

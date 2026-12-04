@@ -90,9 +90,13 @@ class RoundManager:
         statuses: list[TaskStatus],
         gap_reason: str | None,
         task_gap_reasons: list[str | None] | None = None,
+        *,
+        reviewer_count: int | None = None,
     ) -> bool:
         if phase in {Phase.R0, Phase.S1_REVIEW}:
-            expected = 8 if phase == Phase.R0 else 3
+            expected = 8 if phase == Phase.R0 else reviewer_count
+            if expected is None or expected < 1:
+                raise ResearchDomainError("INVALID_PHASE", "The reviewer roster is not available")
             received = statuses.count(TaskStatus.RECEIVED)
             if len(statuses) == expected and received == expected:
                 return False

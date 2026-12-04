@@ -4,6 +4,7 @@ import pytest
 
 from multi_llm.research import ResearchSessionService
 from multi_llm.research.models import Phase, SessionStatus, TaskKind, TaskStatus
+from multi_llm.research.provider_catalog import REVIEWER_PROVIDERS
 from multi_llm.research.workflow import ResearchDomainError, StaleRevisionError
 from tests.research.test_p105b_synthesis import _advance_s1, _started, _upload
 from tests.research.test_p105c_review import _review_stage
@@ -70,7 +71,7 @@ def test_cancel_s1_invalidates_reviews_and_allows_a_fresh_synthesis(tmp_path):
     assert fresh.response.version == 2
     service.advance(session.session_id, expected_revision=fresh.session_revision, idempotency_key="new-review")
     packages = service.reviewer_packages(session.session_id)
-    assert len([package for package in packages if not package.stale and package.s1_result_version == 2]) == 3
+    assert len([package for package in packages if not package.stale and package.s1_result_version == 2]) == len(REVIEWER_PROVIDERS)
 
 
 def test_cancel_review_invalidates_prepared_s2_and_keeps_other_reviews(tmp_path):

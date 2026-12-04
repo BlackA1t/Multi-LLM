@@ -7,7 +7,7 @@ import pytest
 
 from multi_llm.research import ResearchSessionService
 from multi_llm.research.models import Phase, TaskKind, TaskStatus
-from multi_llm.research.provider_catalog import R0_ASSIGNMENTS
+from multi_llm.research.provider_catalog import R0_ASSIGNMENTS, REVIEWER_PROVIDERS
 from multi_llm.research.repository import MAX_CHUNK_BYTES
 from multi_llm.research.synthesis import SynthesisInput, build_s1_package
 from multi_llm.research.workflow import ResearchDomainError
@@ -195,7 +195,7 @@ def test_prepare_is_idempotent_s1_import_is_versioned_linked_and_persistent(tmp_
     )
     assert review.phase == Phase.S1_REVIEW
     assert [task.provider_id for task in restarted.list_tasks(session.session_id)
-            if task.kind == TaskKind.S1_REVIEW] == ["deepseek", "grok", "gemini"]
+            if task.kind == TaskKind.S1_REVIEW] == list(REVIEWER_PROVIDERS)
 
 
 def test_package_staleness_is_detected_if_an_input_revision_changes(tmp_path):

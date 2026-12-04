@@ -40,18 +40,17 @@ from .models import (
     utcnow,
 )
 from .prompts import PromptComposer
-from .provider_catalog import PERPLEXITY_SEARCH_ASSIGNMENT, R0_ASSIGNMENTS
+from .provider_catalog import (
+    CURRENT_REVIEWER_ROSTER, PERPLEXITY_SEARCH_ASSIGNMENT, R0_ASSIGNMENTS, REVIEWER_ROSTERS,
+)
 from .synthesis import S1_TEMPLATE_VERSION, SynthesisInput, build_s1_package
 from .reviewer import (
-    REVIEWER_PROVIDERS,
     REVIEWER_TEMPLATE_VERSION,
     ReviewerS1Reference,
     build_reviewer_package,
 )
 from .finalization import (
     S2_CONTEXT_WARNING_BYTES,
-    S2_REVIEW_PROVIDERS,
-    S2_TEMPLATE_VERSION,
     S2ReviewInput,
     SkippedReview,
     build_s2_package,
@@ -158,8 +157,20 @@ class ResearchRepository:
                  idempotency_key, now, now, perplexity_prompt),
             )
             self._event(connection, session_id, "session.created", None, 0, now)
+            connection.execute(
+                "INSERT INTO research_reviewer_rosters VALUES (?, ?)", (session_id, CURRENT_REVIEWER_ROSTER),
+            )
             row = connection.execute("SELECT * FROM research_sessions WHERE session_id = ?", (session_id,)).fetchone()
             return self._session(row)
+
+    @staticmethod
+    def _reviewer_roster(connection: sqlite3.Connection, session_id: UUID | str) -> tuple[str, ...]:
+        row = connection.execute(
+            "SELECT roster_version FROM research_reviewer_rosters WHERE session_id = ?", (str(session_id),),
+        ).fetchone()
+        if not row:
+            raise ResearchDomainError("DATABASE_ERROR", "Research reviewer roster is missing")
+        return REVIEWER_ROSTERS[row["roster_version"]]
 
     def update_intake(
         self,
@@ -419,6 +430,7 @@ class ResearchRepository:
                 [TaskStatus(item["status"]) for item in task_rows],
                 gap_reason,
                 [item["gap_reason"] for item in task_rows],
+                reviewer_count=len(self._reviewer_roster(connection, session_id)) if phase == Phase.S1_REVIEW else None,
             )
             target = next_phase(phase)
             combined_gap = row["gap_reason"]
@@ -589,7 +601,8 @@ class ResearchRepository:
             existing = self._reviewer_packages_for_s1(
                 connection, session_id, s1.result_id, s1.result_version
             )
-            if len(existing) == len(REVIEWER_PROVIDERS):
+            roster = self._reviewer_roster(connection, session_id)
+            if tuple(item.provider_id for item in existing) == roster:
                 current = self._session(session)
                 self._store_idempotency(
                     connection, "review.package.prepare", idempotency_key, payload, current
@@ -636,9 +649,9 @@ class ResearchRepository:
     def get_reviewer_packages(self, session_id: UUID | str) -> list[ReviewerPackageMetadata]:
         with closing(self._connection()) as connection:
             rows = connection.execute(
-                """SELECT package_id FROM reviewer_packages WHERE session_id = ?
-                   ORDER BY created_at,
-                     CASE provider_id WHEN 'deepseek' THEN 0 WHEN 'grok' THEN 1 ELSE 2 END""",
+                """SELECT p.package_id FROM reviewer_packages p
+                   JOIN research_tasks t ON t.task_id = p.task_id
+                   WHERE p.session_id = ? ORDER BY p.created_at, t.ordinal""",
                 (str(session_id),),
             ).fetchall()
             return [self._get_reviewer_package(connection, row["package_id"]) for row in rows]
@@ -920,16 +933,17 @@ class ResearchRepository:
         s1: ReviewerS1Reference | None = None,
     ) -> None:
         s1 = s1 or self._current_s1_reference(connection, session)
+        roster = self._reviewer_roster(connection, session["session_id"])
         existing = self._reviewer_packages_for_s1(
             connection, session["session_id"], s1.result_id, s1.result_version
         )
         if existing:
-            if len(existing) != len(REVIEWER_PROVIDERS):
+            if tuple(item.provider_id for item in existing) != roster:
                 raise ResearchDomainError("DATABASE_ERROR", "Reviewer package set is incomplete")
             return
         inputs = self._reviewer_inputs(connection, s1.package_id)
         package = build_reviewer_package(session["question"], s1, inputs)
-        for ordinal, provider_id in enumerate(REVIEWER_PROVIDERS):
+        for ordinal, provider_id in enumerate(roster):
             task_id = str(uuid4())
             connection.execute(
                 """INSERT INTO research_tasks VALUES (
@@ -978,9 +992,10 @@ class ResearchRepository:
         result_version: int,
     ) -> list[ReviewerPackageMetadata]:
         rows = connection.execute(
-            """SELECT package_id FROM reviewer_packages
-               WHERE session_id = ? AND s1_result_id = ? AND s1_result_version = ?
-               ORDER BY CASE provider_id WHEN 'deepseek' THEN 0 WHEN 'grok' THEN 1 ELSE 2 END""",
+            """SELECT p.package_id FROM reviewer_packages p
+               JOIN research_tasks t ON t.task_id = p.task_id
+               WHERE p.session_id = ? AND p.s1_result_id = ? AND p.s1_result_version = ?
+               ORDER BY t.ordinal""",
             (str(session_id), result_id, result_version),
         ).fetchall()
         return [self._get_reviewer_package(connection, row["package_id"]) for row in rows]
@@ -1107,7 +1122,7 @@ class ResearchRepository:
         return str(row["prompt_text"])
 
     def _current_review_inputs(self, connection: sqlite3.Connection, session: sqlite3.Row,
-                               s1: ReviewerS1Reference) -> tuple[list[S2ReviewInput], list[SkippedReview]]:
+                               s1: ReviewerS1Reference, roster: tuple[str, ...]) -> tuple[list[S2ReviewInput], list[SkippedReview]]:
         rows = connection.execute(
             """SELECT t.ordinal, t.provider_id, t.task_id, t.status, t.gap_reason, t.updated_at,
                       p.package_id AS assigned_package_id, r.result_id,
@@ -1121,10 +1136,10 @@ class ResearchRepository:
                ORDER BY t.ordinal""",
             (session["session_id"], Phase.S1_REVIEW.value, TaskKind.S1_REVIEW.value, TaskStatus.STALE.value),
         ).fetchall()
-        if [row["provider_id"] for row in rows] != list(S2_REVIEW_PROVIDERS):
+        if tuple(row["provider_id"] for row in rows) != roster:
             raise ResearchDomainError("INVALID_PHASE", "S2 requires the current reviewer set")
         RoundManager.validate_gate(Phase.S1_REVIEW, [TaskStatus(row["status"]) for row in rows],
-                                   None, [row["gap_reason"] for row in rows])
+                                   None, [row["gap_reason"] for row in rows], reviewer_count=len(roster))
         reviews, skips = [], []
         for row in rows:
             skipped = row["status"] == TaskStatus.SKIPPED_WITH_REASON.value
@@ -1145,15 +1160,16 @@ class ResearchRepository:
 
     def _create_s2_task_and_package(self, connection: sqlite3.Connection, session: sqlite3.Row, round_id: str, now: str) -> None:
         s1 = self._current_s1_reference(connection, session)
-        reviews, skips = self._current_review_inputs(connection, session, s1)
+        roster = self._reviewer_roster(connection, session["session_id"])
+        reviews, skips = self._current_review_inputs(connection, session, s1, roster)
         inputs = self._reviewer_inputs(connection, s1.package_id)
-        package = build_s2_package(session["question"], s1, reviews, inputs, skips)
+        package = build_s2_package(session["question"], s1, reviews, inputs, skips, roster=roster)
         task_id, package_id = str(uuid4()), str(uuid4())
         connection.execute("""INSERT INTO research_tasks VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, ?, ?)""",
             (task_id, session["session_id"], round_id, Phase.S2.value, TaskKind.S2_SYNTHESIS.value,
              "chatgpt", "s2_finalizer", TaskStatus.PROMPT_READY.value, now, now))
         connection.execute("INSERT INTO s2_packages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (package_id, session["session_id"], task_id, S2_TEMPLATE_VERSION, s1.result_id, s1.result_version,
+            (package_id, session["session_id"], task_id, package.template_version, s1.result_id, s1.result_version,
              s1.package_id, package.input_fingerprint, package.package_sha256, package.total_bytes,
              len(package.parts), int(package.r0_complete), now))
         for item in reviews:
@@ -1198,10 +1214,11 @@ class ResearchRepository:
             ).fetchone()
             try:
                 s1 = self._current_s1_reference(connection, session)
-                current_reviews, current_skips = self._current_review_inputs(connection, session, s1)
+                roster = self._reviewer_roster(connection, session_id)
+                current_reviews, current_skips = self._current_review_inputs(connection, session, s1, roster)
                 fresh = build_s2_package(
                     session["question"], s1, current_reviews,
-                    self._reviewer_inputs(connection, s1.package_id), current_skips,
+                    self._reviewer_inputs(connection, s1.package_id), current_skips, roster=roster,
                 )
                 stale = (fresh.input_fingerprint != row["input_fingerprint"]
                          or fresh.package_sha256 != row["package_sha256"]

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { openOfficialProvider, PROVIDERS } from "../src/state/provider-catalog";
+import { openOfficialProvider, providerById, PROVIDERS } from "../src/state/provider-catalog";
 
-describe("official provider catalog", () => {
-  it("contains nine unique fixed HTTPS destinations without prompt data", () => {
-    expect(PROVIDERS).toHaveLength(9);
-    expect(new Set(PROVIDERS.map((item) => item.id)).size).toBe(9);
-    for (const provider of PROVIDERS) {
-      const url = new URL(provider.officialUrl);
+describe("reviewer web chat links", () => {
+  it("uses unique fixed HTTPS destinations without prompt data", () => {
+    expect(PROVIDERS).toHaveLength(13);
+    expect(new Set(PROVIDERS.map(({ id }) => id)).size).toBe(PROVIDERS.length);
+    for (const { officialUrl } of PROVIDERS) {
+      const url = new URL(officialUrl);
       expect(url.protocol).toBe("https:");
       expect(url.search).toBe("");
       expect(url.hash).toBe("");
@@ -18,8 +18,18 @@ describe("official provider catalog", () => {
     const create = chrome.tabs.create as unknown as ReturnType<typeof vi.fn>;
     create.mockClear();
     openOfficialProvider("gemini");
-    expect(create).toHaveBeenCalledOnce();
-    expect(create).toHaveBeenCalledWith({ url: "https://gemini.google.com/" });
+    expect(create).toHaveBeenCalledExactlyOnceWith({ url: "https://gemini.google.com/" });
     expect(() => openOfficialProvider("unknown")).toThrow("Unknown provider");
+  });
+
+  it.each([
+    ["zai", "Z.ai (GLM)", "https://chat.z.ai/"],
+    ["kimi", "Kimi", "https://www.kimi.com/"],
+    ["mistral", "Mistral", "https://chat.mistral.ai/"],
+    ["claude", "Claude", "https://claude.ai/"],
+  ])("opens the configured official URL for %s", (id, label, url) => {
+    expect(providerById(id)).toEqual({ id, label, officialUrl: url });
+    openOfficialProvider(id);
+    expect(chrome.tabs.create).toHaveBeenLastCalledWith({ url });
   });
 });

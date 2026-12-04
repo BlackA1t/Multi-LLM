@@ -8,7 +8,6 @@ from .synthesis import S1_PART_MAX_BYTES, SynthesisInput, _utf8_chunks
 
 
 REVIEWER_TEMPLATE_VERSION = 1
-REVIEWER_PROVIDERS = ("deepseek", "grok", "gemini")
 
 
 @dataclass(frozen=True)

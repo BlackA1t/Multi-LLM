@@ -3,7 +3,14 @@ from __future__ import annotations
 import sqlite3
 
 SCHEMA_NAME = "multi-llm-research-v2"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+ROSTER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS research_reviewer_rosters (
+    session_id TEXT PRIMARY KEY REFERENCES research_sessions(session_id) ON DELETE RESTRICT,
+    roster_version INTEGER NOT NULL CHECK(roster_version IN (1, 2))
+);
+"""
 
 CANCELLATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS response_cancellations (
@@ -86,7 +93,8 @@ def migrate(connection: sqlite3.Connection) -> None:
     if not tables:
         try:
             connection.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA + SKIP_SCHEMA
-                                     + CANCELLATION_SCHEMA + "\nUPDATE schema_identity SET version = 3;\nCOMMIT;")
+                                     + CANCELLATION_SCHEMA + ROSTER_SCHEMA
+                                     + "\nUPDATE schema_identity SET version = 4;\nCOMMIT;")
         except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -95,11 +103,13 @@ def migrate(connection: sqlite3.Connection) -> None:
     if "schema_identity" not in tables:
         raise RuntimeError("Legacy research database is unsupported; keep it as an archive and use research-v2.db")
     row = connection.execute("SELECT name, version FROM schema_identity").fetchone()
-    if row and row[0] == SCHEMA_NAME and row[1] in (1, 2):
+    if row and row[0] == SCHEMA_NAME and row[1] in (1, 2, 3):
         try:
             connection.executescript("BEGIN IMMEDIATE;\n" + (SKIP_SCHEMA if row[1] == 1 else "")
-                                     + CANCELLATION_SCHEMA
-                                     + "\nUPDATE schema_identity SET version = 3 WHERE version IN (1, 2);\nCOMMIT;")
+                                     + CANCELLATION_SCHEMA + ROSTER_SCHEMA
+                                     + "\nINSERT OR IGNORE INTO research_reviewer_rosters"
+                                       " SELECT session_id, 1 FROM research_sessions;"
+                                     + "\nUPDATE schema_identity SET version = 4 WHERE version IN (1, 2, 3);\nCOMMIT;")
         except Exception:
             if connection.in_transaction:
                 connection.rollback()

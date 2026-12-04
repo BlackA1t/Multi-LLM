@@ -6,23 +6,19 @@ import pytest
 
 from multi_llm.research import ResearchSessionService
 from multi_llm.research.models import Phase, SessionStatus, TaskKind, TaskStatus
-from multi_llm.research.reviewer import REVIEWER_PROVIDERS
+from multi_llm.research.provider_catalog import REVIEWER_PROVIDERS
 from multi_llm.research.workflow import ResearchDomainError
 from tests.research.test_p105b_synthesis import _advance_s1, _started, _upload
 from tests.research.test_p105c_review import _review_stage
 
 
-def _complete_reviews(service, session_id, count=3):
+def _complete_reviews(service, session_id, count=None):
     tasks = [task for task in service.list_tasks(session_id)
              if task.kind == TaskKind.S1_REVIEW and task.status != TaskStatus.STALE]
     receipts = []
-    texts = [
-        "DeepSeek R-DS-1: substantive issue and <script>untrusted()</script>",
-        "Grok R-GR-1: no material objections.",
-        "Gemini R-GE-1: preserve uncertainty — проверка UTF-8.",
-    ]
     for index, task in enumerate(tasks[:count]):
-        receipts.append(_upload(service, session_id, task, texts[index], f"review-{index}"))
+        text = f"{task.provider_id} review {index} — проверка UTF-8, no material objections <script>untrusted()</script>"
+        receipts.append(_upload(service, session_id, task, text, f"review-{index}"))
     return tasks, receipts
 
 
@@ -60,8 +56,8 @@ def _partial_review_stage(tmp_path):
     return service, review
 
 
-@pytest.mark.parametrize("received", [0, 1, 2])
-def test_s2_is_blocked_until_all_three_current_reviews_exist(tmp_path, received):
+@pytest.mark.parametrize("received", range(len(REVIEWER_PROVIDERS)))
+def test_s2_is_blocked_while_current_reviewer_tasks_are_pending(tmp_path, received):
     service, review, _s1_task, _s1 = _review_stage(tmp_path)
     _complete_reviews(service, review.session_id, received)
     with pytest.raises(ResearchDomainError) as blocked:
@@ -79,7 +75,8 @@ def test_s2_package_has_fixed_immutable_complete_deterministic_inputs(tmp_path):
     package = service.s2_package(review.session_id)
     assert [item.provider_id for item in package.reviews] == list(REVIEWER_PROVIDERS)
     assert [item.result_id for item in package.reviews] == [item.response.result_id for item in receipts]
-    assert [item.result_version for item in package.reviews] == [1, 1, 1]
+    assert [item.result_version for item in package.reviews] == [1] * len(REVIEWER_PROVIDERS)
+    assert package.template_version == 2
     assert package.s1_result_id == s1.response.result_id
     assert package.s1_result_version == 1
     assert package.r0_complete is True
@@ -88,7 +85,9 @@ def test_s2_package_has_fixed_immutable_complete_deterministic_inputs(tmp_path):
     assert all(part.size_bytes <= 512 * 1024 for part in package.parts)
     text = _s2_text(service, package)
     assert text.index("ORIGINAL RESEARCH PROMPT") < text.index("S1 UNDER FINALIZATION")
-    assert text.index('"provider_id": "deepseek"') < text.index('"provider_id": "grok"') < text.index('"provider_id": "gemini"')
+    review_block = text.split("INDEPENDENT REVIEWS", 1)[1].split("IMMUTABLE R0/PERPLEXITY MANIFEST", 1)[0]
+    offsets = [review_block.index(f'"provider_id": "{provider}"') for provider in REVIEWER_PROVIDERS]
+    assert offsets == sorted(offsets)
     assert "no material objections" in text
     assert "Perplexity source" in text
     assert "full original answer" in text
@@ -158,14 +157,15 @@ def test_s2_import_completes_and_revision_history_survives_restart(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM s2_result_links").fetchone()[0] == 1
 
 
-def test_s2_becomes_stale_after_review_revision_and_rebuild_uses_only_new_revision(tmp_path):
+@pytest.mark.parametrize("review_index", range(len(REVIEWER_PROVIDERS)))
+def test_s2_becomes_stale_after_review_revision_and_rebuild_uses_only_new_revision(tmp_path, review_index):
     service, review, _s1_task, _s1 = _review_stage(tmp_path)
     review_tasks, receipts = _complete_reviews(service, review.session_id)
     _advance_s2(service, review.session_id)
     old = service.s2_package(review.session_id)
     revised = _upload(
-        service, review.session_id, review_tasks[0], "DeepSeek corrected review", "review-revise-s2",
-        mode="revise", version=receipts[0].response.version,
+        service, review.session_id, review_tasks[review_index], "Corrected review", "review-revise-s2",
+        mode="revise", version=receipts[review_index].response.version,
     )
     assert service.s2_package(review.session_id).stale is True
     prepared = service.prepare_s2(
@@ -174,10 +174,11 @@ def test_s2_becomes_stale_after_review_revision_and_rebuild_uses_only_new_revisi
     )
     assert prepared.package.package_id != old.package_id
     assert prepared.package.stale is False
-    assert prepared.package.reviews[0].result_version == revised.response.version
-    assert all(item.result_version == 1 for item in prepared.package.reviews[1:])
-    assert "DeepSeek corrected review" in _s2_text(service, prepared.package)
-    assert "substantive issue" not in _s2_text(service, prepared.package)
+    assert [item.result_version for item in prepared.package.reviews] == [
+        revised.response.version if index == review_index else 1 for index in range(len(REVIEWER_PROVIDERS))
+    ]
+    assert "Corrected review" in _s2_text(service, prepared.package)
+    assert f"{review_tasks[review_index].provider_id} review {review_index} —" not in _s2_text(service, prepared.package)
     old_task = next(task for task in service.list_tasks(review.session_id)
                     if task.task_id == old.task_id)
     assert old_task.status == TaskStatus.STALE
@@ -212,7 +213,7 @@ def test_s2_detects_fingerprint_tampering_and_new_s1_invalidates_current_path(tm
         idempotency_key="review-new-s1",
     )
     assert recovered.session.phase == Phase.S1_REVIEW
-    assert len(recovered.packages) == 3
+    assert len(recovered.packages) == len(REVIEWER_PROVIDERS)
     assert all(package.s1_result_version == 2 and not package.stale
                for package in recovered.packages)
 

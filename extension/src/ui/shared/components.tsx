@@ -228,6 +228,11 @@ export interface TaskTools {
   onLoadS2Part: (packageId: string, partIndex: number, sizeBytes: number) => Promise<string>;
 }
 
+function reviewerCount(tasks: ResearchTask[]) {
+  // Every version of a review round retains the roster fixed for the session.
+  return new Set(tasks.filter((task) => task.kind === "S1_REVIEW").map((task) => task.provider_id)).size;
+}
+
 export function TaskList({ tasks, phase, tools, active = true }: { tasks: ResearchTask[]; phase: Phase; tools?: TaskTools; active?: boolean }) {
   const phaseTasks = phase === "DONE"
     ? tasks.filter((task) => task.kind === "S2_SYNTHESIS" && task.status !== "STALE")
@@ -465,7 +470,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
   };
   const receivedReviews = current.filter((task) => task.status === "RECEIVED").length;
   const progressTasks = phase === "R0" ? mandatoryR0 : current;
-  const progressTotal = phase === "R0" ? 8 : 3;
+  const progressTotal = phase === "R0" ? 8 : reviewerCount(tasks);
   const progressReceived = phase === "R0" ? receivedR0 : receivedReviews;
   const progressSkipped = progressTasks.filter((task) => task.status === "SKIPPED_WITH_REASON").length;
   const s1Task = tasks.find((task) => task.kind === "S1_SYNTHESIS");
@@ -473,9 +478,9 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
   return <section className="task-section">
     <div className="section-heading compact">
       <p className="eyebrow">Задания этапа</p>
-      <h3>{phase === "R0" ? `Прогресс R0: ${receivedR0}/8` : phase === "S1" ? "ChatGPT Plus — первый синтез S1" : phase === "S1_REVIEW" ? `Независимая проверка S1: ${receivedReviews}/3` : phase === "S2" ? "Финализация ChatGPT S2" : phase === "DONE" ? "Итоговый отчёт S2" : current.length ? `${current.length} задач` : "Задач пока нет"}</h3>
+      <h3>{phase === "R0" ? `Прогресс R0: ${receivedR0}/8` : phase === "S1" ? "ChatGPT Plus — первый синтез S1" : phase === "S1_REVIEW" ? `Независимая проверка S1: ${receivedReviews}/${progressTotal}` : phase === "S2" ? "Финализация ChatGPT S2" : phase === "DONE" ? "Итоговый отчёт S2" : current.length ? `${current.length} задач` : "Задач пока нет"}</h3>
     </div>
-    {(phase === "R0" || phase === "S1_REVIEW") && <p className="action-help" role="status">
+    {(phase === "R0" || phase === "S1_REVIEW") && <p className="action-help" role="status" aria-atomic="true">
       Обработано: {progressReceived + progressSkipped}/{progressTotal} · Получено: {progressReceived} · Пропущено: {progressSkipped} · Ожидается: {progressTotal - progressReceived - progressSkipped}
     </p>}
     {phase === "S1" && !current.some((task) => task.kind === "S1_SYNTHESIS") && tools &&
@@ -485,7 +490,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
       {(reviewPackages.length === 0 || reviewPackages.some((item) => item.stale)) && <button type="button" className="primary-button compact-button" disabled={tools.busy || loading} onClick={() => void prepareReviewers()}>Подготовить для текущей S1</button>}
       {s1Task && s1Response && responseButtons(s1Response, "Просмотреть S1")}
     </div>}
-    {phase === "S1_REVIEW" && reviewPackages.some((item) => item.stale) && <p className="field-error" role="alert">S1 изменилась. Старые пакеты и рецензии сохранены, но не считаются актуальной проверкой. Подготовьте новый набор 0/3.</p>}
+    {phase === "S1_REVIEW" && current.length === 0 && reviewerCount(tasks) > 0 && <p className="field-error" role="alert">S1 изменилась. Старые пакеты и рецензии сохранены. Подготовьте задания для актуальной версии.</p>}
     {current.length > 0 && <ul className="task-list">
       {current.map((task) => {
         const response = tools?.responses.find((item) => item.task_id === task.task_id);
@@ -537,7 +542,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
             const copied = pkg ? reviewCopiedParts[pkg.package_id] ?? new Set<number>() : new Set<number>();
             return <>
               <div className="task-actions">
-                {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть новый чат</button>}
+                {task.provider_id && providerById(task.provider_id) && <button type="button" className="secondary-button" disabled={tools.busy} onClick={() => void openProvider(task)}>Открыть сайт</button>}
                 {importButton(task, !active || !pkg || pkg.stale)}
                 {canSkip && <button type="button" className="text-button" disabled={tools.busy || cancelling || readingTask !== null}
                   onClick={() => void changeSkip(task)}>Пропустить</button>}
@@ -549,7 +554,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
                 <ol className="s1-part-list">
                   {pkg.parts.map((part) => <li key={part.part_index}>
                     <span>Часть {part.part_index + 1}/{pkg.part_count} · {part.size_bytes.toLocaleString("ru-RU")} байт</span>
-                    <button type="button" className="text-button" disabled={loading || tools.busy || pkg.stale} onClick={() => void viewReviewPart(pkg, part.part_index, part.size_bytes)}>Просмотреть</button>
+                    <button type="button" className="text-button" disabled={loading || tools.busy || pkg.stale} onClick={() => void viewReviewPart(pkg, part.part_index, part.size_bytes)}>Задание</button>
                     <button type="button" className="secondary-button" disabled={loading || tools.busy || pkg.stale} onClick={() => void copyReviewPart(pkg, part.part_index)}>{copied.has(part.part_index) ? "Скопировано" : "Копировать"}</button>
                   </li>)}
                 </ol>
@@ -567,7 +572,7 @@ export function TaskList({ tasks, phase, tools, active = true }: { tasks: Resear
             </div>
             {s2Package && <section className="s1-package" aria-label="Части пакета S2">
               <p role="status">Скопировано частей: {s2CopiedParts.size}/{s2Package.part_count}</p>
-              <p className="response-meta">S1 v{s2Package.s1_result_version} · {s2Package.reviews.length}/3 рецензий · {s2Package.r0_complete ? "Полный R0 8/8" : "Частичный R0"} · {s2Package.total_bytes.toLocaleString("ru-RU")} байт · SHA-256 {s2Package.package_sha256.slice(0, 12)}…</p>
+              <p className="response-meta">S1 v{s2Package.s1_result_version} · {s2Package.reviews.length}/{s2Package.reviews.length + (s2Package.skipped_reviews?.length ?? 0)} рецензий · {s2Package.r0_complete ? "Полный R0 8/8" : "Частичный R0"} · {s2Package.total_bytes.toLocaleString("ru-RU")} байт · SHA-256 {s2Package.package_sha256.slice(0, 12)}…</p>
               {s2Package.context_warning && <p className="field-error" role="alert">Большой контекст: деление на части не гарантирует, что ChatGPT вместит и обработает весь пакет. Проверьте объём до отправки.</p>}
               {s2Package.stale && <p className="field-error" role="alert">Пакет устарел: версия S1 или одной из рецензий изменилась. Отправка заблокирована.</p>}
               <ol className="s1-part-list">
@@ -709,7 +714,7 @@ export function SessionOverview({ session, tasks, syncing, tools, onUpdateIntake
     <TaskList key={session.session_id} tasks={tasks} phase={session.phase} tools={tools} active={session.status === "ACTIVE"} />
     <div className="future-placeholder">
       <strong>Следующий этап</strong>
-      <p>{session.phase === "S1" ? "После сохранения S1 можно создать три независимых задания: DeepSeek, Grok и Gemini." : session.phase === "S1_REVIEW" ? "После 3/3 сервер подготовит финализацию S2." : session.phase === "S2" ? "Импорт действительного S2 завершит исследование автоматически." : session.phase === "DONE" ? "S2 сохранён неизменяемой версией; история исходных материалов доступна." : "Переход выполняется только после серверной проверки полноты текущего этапа."}</p>
+      <p>{session.phase === "S1" ? "После сохранения S1 можно создать задания для независимых рецензентов." : session.phase === "S1_REVIEW" ? "Для S2 нужна хотя бы одна актуальная рецензия. Остальные задания должны быть получены или явно пропущены." : session.phase === "S2" ? "Импорт действительного S2 завершит исследование автоматически." : session.phase === "DONE" ? "S2 сохранён неизменяемой версией; история исходных материалов доступна." : "Переход выполняется только после серверной проверки полноты текущего этапа."}</p>
     </div>
   </article>;
 }
@@ -730,7 +735,7 @@ export function SessionActions({ session, tasks, busy, onStart, onPause, onResum
     : currentTasks;
   const received = gateTasks.filter((task) => task.status === "RECEIVED").length;
   const skipped = gateTasks.filter((task) => task.status === "SKIPPED_WITH_REASON").length;
-  const expected = session.phase === "R0" ? 8 : session.phase === "S1_REVIEW" ? 3 : 1;
+  const expected = session.phase === "R0" ? 8 : session.phase === "S1_REVIEW" ? reviewerCount(tasks) : 1;
   const canAdvance = session.status === "ACTIVE" && received > 0 && received + skipped === expected;
   return <aside className="panel-card action-panel" aria-label="Действия сессии">
     <div className="section-heading compact"><p className="eyebrow">Управление</p><h2>Доступные действия</h2></div>
@@ -744,7 +749,6 @@ export function SessionActions({ session, tasks, busy, onStart, onPause, onResum
     {session.phase !== "DRAFT" && session.phase !== "S2" && session.phase !== "DONE" && <>
       <button className="secondary-button full-width" type="button" onClick={() => onAdvance()} disabled={busy || !canAdvance}>Следующий этап <ArrowIcon /></button>
     </>}
-    {session.phase === "S1" && <p className="action-help">После получения S1 сервер создаст ровно три независимых reviewer package.</p>}
     {session.phase === "S2" && <p className="action-help">Передайте пакет вручную и импортируйте итог. Успешный импорт автоматически завершит исследование.</p>}
   </aside>;
 }

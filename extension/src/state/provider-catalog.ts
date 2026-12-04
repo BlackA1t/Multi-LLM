@@ -14,6 +14,10 @@ export const PROVIDERS: readonly ProviderDefinition[] = Object.freeze([
   { id: "grok", label: "Grok", officialUrl: "https://grok.com/" },
   { id: "gemini", label: "Gemini", officialUrl: "https://gemini.google.com/" },
   { id: "copilot", label: "Copilot", officialUrl: "https://copilot.microsoft.com/" },
+  { id: "zai", label: "Z.ai (GLM)", officialUrl: "https://chat.z.ai/" },
+  { id: "kimi", label: "Kimi", officialUrl: "https://www.kimi.com/" },
+  { id: "mistral", label: "Mistral", officialUrl: "https://chat.mistral.ai/" },
+  { id: "claude", label: "Claude", officialUrl: "https://claude.ai/" },
 ]);
 
 export function providerById(id: string | null): ProviderDefinition | undefined {

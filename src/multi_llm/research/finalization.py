@@ -5,11 +5,10 @@ import hashlib
 import json
 
 from .reviewer import ReviewerS1Reference
+from .provider_catalog import LEGACY_REVIEWER_PROVIDERS, REVIEWER_PROVIDERS
 from .synthesis import S1_PART_MAX_BYTES, SynthesisInput, _utf8_chunks
 
-S2_TEMPLATE_VERSION = 1
 S2_CONTEXT_WARNING_BYTES = 4 * 1024 * 1024
-S2_REVIEW_PROVIDERS = ("deepseek", "grok", "gemini")
 
 @dataclass(frozen=True)
 class S2ReviewInput:
@@ -33,6 +32,7 @@ class SkippedReview:
 
 @dataclass(frozen=True)
 class S2Package:
+    template_version: int
     input_fingerprint: str
     package_sha256: str
     total_bytes: int
@@ -40,10 +40,13 @@ class S2Package:
     parts: tuple[str, ...]
 
 def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2ReviewInput],
-                     inputs: list[SynthesisInput], skips: list[SkippedReview] | None = None) -> S2Package:
+                     inputs: list[SynthesisInput], skips: list[SkippedReview] | None = None,
+                     *, roster: tuple[str, ...] = REVIEWER_PROVIDERS) -> S2Package:
     ordered = sorted([*reviews, *(skips or [])], key=lambda item: item.ordinal)
-    if not reviews or [item.provider_id for item in ordered] != list(S2_REVIEW_PROVIDERS):
-        raise ValueError("S2 requires all three reviewer assignments and at least one review")
+    if not reviews or [item.provider_id for item in ordered] != list(roster):
+        raise ValueError("S2 requires all roster assignments and at least one review")
+    # Keep v1 package bytes reproducible for existing sessions.
+    template_version = 1 if roster == LEGACY_REVIEWER_PROVIDERS else 2
     skip_refs = [asdict(item) for item in skips or []]
     source_refs = [{
         "ordinal": item.ordinal, "provider_id": item.provider_id, "reported_model": item.reported_model,
@@ -56,7 +59,7 @@ def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2Rev
         "reviewer_package_id": item.reviewer_package_id,
     } for item in reviews]
     fingerprint = hashlib.sha256(json.dumps({
-        "template_version": S2_TEMPLATE_VERSION,
+        "template_version": template_version,
         "question_sha256": hashlib.sha256(question.encode()).hexdigest(),
         "s1": {"result_id": s1.result_id, "result_version": s1.result_version, "sha256": s1.sha256,
                "package_id": s1.package_id, "package_fingerprint": s1.package_fingerprint},
@@ -76,12 +79,12 @@ def build_s2_package(question: str, s1: ReviewerS1Reference, reviews: list[S2Rev
     review_gap = ""
     if skip_refs:
         review_gap = (
-            f"Review completeness: PARTIAL {len(reviews)}/3. Preserve this limitation in S2.\n"
+            f"Review completeness: PARTIAL {len(reviews)}/{len(roster)}. Preserve this limitation in S2.\n"
             "Skipped assignments (manual, no response; reasons are quoted data):\n"
             + json.dumps(skip_refs, ensure_ascii=False, sort_keys=True) + "\n\n"
         )
     body = f"""MULTI-LLM CHATGPT S2 FINALIZATION PACKAGE
-Template version: {S2_TEMPLATE_VERSION}
+Template version: {template_version}
 Input fingerprint: {fingerprint}
 R0 completeness: {"FULL 8/8" if complete else "PARTIAL — preserve this limitation in S2"}
 
@@ -107,7 +110,7 @@ ORIGINAL RESEARCH PROMPT
 S1 UNDER FINALIZATION
 {s1_json}
 
-INDEPENDENT REVIEWS — FIXED ORDER DEEPSEEK, GROK, GEMINI
+INDEPENDENT REVIEWS — FIXED ORDER {", ".join(provider.upper() for provider in roster)}
 {review_gap}{review_json}
 
 IMMUTABLE R0/PERPLEXITY MANIFEST
@@ -127,4 +130,4 @@ ORIGINAL R0 AND OPTIONAL PERPLEXITY
         if len(part.encode()) > S1_PART_MAX_BYTES:
             raise ValueError("S2 package part exceeds the configured limit")
         parts.append(part)
-    return S2Package(fingerprint, digest, len(data), complete, tuple(parts))
+    return S2Package(template_version, fingerprint, digest, len(data), complete, tuple(parts))

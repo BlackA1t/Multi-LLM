@@ -7,9 +7,8 @@ import pytest
 
 from multi_llm.research import ResearchSessionService
 from multi_llm.research.models import Phase, TaskKind, TaskStatus
-from multi_llm.research.provider_catalog import R0_ASSIGNMENTS
+from multi_llm.research.provider_catalog import R0_ASSIGNMENTS, REVIEWER_PROVIDERS
 from multi_llm.research.reviewer import (
-    REVIEWER_PROVIDERS,
     ReviewerS1Reference,
     build_reviewer_package,
 )
@@ -77,6 +76,8 @@ def test_review_requires_received_current_s1_and_creates_exact_fixed_set(tmp_pat
     tasks = [task for task in service.list_tasks(session.session_id)
              if task.kind == TaskKind.S1_REVIEW]
     assert [task.provider_id for task in tasks] == list(REVIEWER_PROVIDERS)
+    assert tuple(REVIEWER_PROVIDERS) == ("zai", "kimi", "mistral", "claude")
+    assert {task.provider_id for task in tasks}.isdisjoint(item.provider_id for item in R0_ASSIGNMENTS)
     assert all(task.role == "s1_reviewer" and task.status == TaskStatus.PROMPT_READY for task in tasks)
     assert {task.kind for task in service.list_tasks(session.session_id)} <= {
         TaskKind.R0_RESPONSE, TaskKind.S1_SYNTHESIS, TaskKind.S1_REVIEW,
@@ -136,7 +137,7 @@ def test_packages_are_complete_deterministic_isolated_and_idempotent(tmp_path):
         review.session_id, expected_revision=review.revision, idempotency_key="prepare"
     )
     assert first == repeated
-    assert len(service.reviewer_packages(review.session_id)) == 3
+    assert len(service.reviewer_packages(review.session_id)) == len(REVIEWER_PROVIDERS)
 
 
 def test_partial_r0_is_preserved_in_reviewer_manifest(tmp_path):
@@ -165,7 +166,7 @@ def test_partial_r0_is_preserved_in_reviewer_manifest(tmp_path):
     assert "PARTIAL" in _package_text(service, package)
 
 
-def test_three_reviews_are_independent_versioned_linked_and_restart_safe(tmp_path):
+def test_all_reviews_are_independent_versioned_linked_and_restart_safe(tmp_path):
     path = tmp_path / "research.db"
     service, review, _s1_task, _s1 = _review_stage(tmp_path)
     tasks = [task for task in service.list_tasks(review.session_id)
@@ -182,10 +183,10 @@ def test_three_reviews_are_independent_versioned_linked_and_restart_safe(tmp_pat
     restarted = ResearchSessionService(path)
     current_tasks = [task for task in restarted.list_tasks(review.session_id)
                      if task.kind == TaskKind.S1_REVIEW]
-    assert [task.status for task in current_tasks] == [TaskStatus.RECEIVED] * 3
-    assert len(restarted.reviewer_packages(review.session_id)) == 3
+    assert [task.status for task in current_tasks] == [TaskStatus.RECEIVED] * len(REVIEWER_PROVIDERS)
+    assert len(restarted.reviewer_packages(review.session_id)) == len(REVIEWER_PROVIDERS)
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM reviewer_result_links").fetchone()[0] == 3
+        assert connection.execute("SELECT COUNT(*) FROM reviewer_result_links").fetchone()[0] == len(REVIEWER_PROVIDERS)
         assert connection.execute("SELECT COUNT(*) FROM response_revisions WHERE result_id = ?",
                                   (str(revised.response.result_id),)).fetchone()[0] == 2
     s2 = restarted.advance(
@@ -209,7 +210,7 @@ def test_new_s1_revision_stales_old_packages_and_requires_new_review_set(tmp_pat
     assert revised.response.version == 2
     assert all(item.stale for item in service.reviewer_packages(review.session_id))
     assert len([task for task in service.list_tasks(review.session_id)
-                if task.kind == TaskKind.S1_REVIEW and task.status == TaskStatus.STALE]) == 3
+                if task.kind == TaskKind.S1_REVIEW and task.status == TaskStatus.STALE]) == len(REVIEWER_PROVIDERS)
     with pytest.raises(ResearchDomainError) as stale:
         _upload(service, review.session_id, old_task, "late old review", "old-review")
     assert stale.value.code == "STALE_REVISION"
@@ -217,9 +218,9 @@ def test_new_s1_revision_stales_old_packages_and_requires_new_review_set(tmp_pat
     prepared = service.prepare_reviewers(
         review.session_id, expected_revision=current.revision, idempotency_key="prepare-v2"
     )
-    assert len(prepared.packages) == 3
+    assert len(prepared.packages) == len(REVIEWER_PROVIDERS)
     all_packages = service.reviewer_packages(review.session_id)
-    assert len(all_packages) == 6
+    assert len(all_packages) == 2 * len(REVIEWER_PROVIDERS)
     assert {item.s1_result_version for item in all_packages} == {1, 2}
     assert all(item.stale for item in all_packages if item.s1_result_version == 1)
     assert all(not item.stale for item in all_packages if item.s1_result_version == 2)
@@ -228,10 +229,10 @@ def test_new_s1_revision_stales_old_packages_and_requires_new_review_set(tmp_pat
     )
     old_tasks = [task for task in service.list_tasks(review.session_id)
                  if task.kind == TaskKind.S1_REVIEW and task.status == TaskStatus.STALE]
-    assert len(old_tasks) == 3
+    assert len(old_tasks) == len(REVIEWER_PROVIDERS)
 
 
-def test_completed_three_of_three_becomes_zero_of_three_immediately_after_s1_revision(tmp_path):
+def test_completed_roster_becomes_zero_immediately_after_s1_revision(tmp_path):
     path = tmp_path / "research.db"
     service, review, s1_task, s1 = _review_stage(tmp_path)
     review_tasks = [task for task in service.list_tasks(review.session_id)
@@ -241,7 +242,7 @@ def test_completed_three_of_three_becomes_zero_of_three_immediately_after_s1_rev
         for index, task in enumerate(review_tasks)
     ]
     assert sum(task.status == TaskStatus.RECEIVED for task in service.list_tasks(review.session_id)
-               if task.kind == TaskKind.S1_REVIEW and task.status != TaskStatus.STALE) == 3
+               if task.kind == TaskKind.S1_REVIEW and task.status != TaskStatus.STALE) == len(REVIEWER_PROVIDERS)
     old_packages = service.reviewer_packages(review.session_id)
 
     revised = _upload(
@@ -264,10 +265,10 @@ def test_completed_three_of_three_becomes_zero_of_three_immediately_after_s1_rev
         review.session_id, expected_revision=service.get(review.session_id).revision,
         idempotency_key="packages-after-completed-review",
     )
-    assert len(prepared.packages) == 3
+    assert len(prepared.packages) == len(REVIEWER_PROVIDERS)
     assert all(item.s1_result_version == 2 and not item.stale for item in prepared.packages)
     all_packages = service.reviewer_packages(review.session_id)
-    assert len(all_packages) == 6
+    assert len(all_packages) == 2 * len(REVIEWER_PROVIDERS)
     assert {str(item.package_id) for item in old_packages}.isdisjoint(
         {str(item.package_id) for item in prepared.packages}
     )
@@ -278,7 +279,7 @@ def test_completed_three_of_three_becomes_zero_of_three_immediately_after_s1_rev
                JOIN reviewer_packages rp ON rp.package_id = rr.package_id
                ORDER BY rr.result_id"""
         ).fetchall()
-        assert len(old_links) == 3
+        assert len(old_links) == len(REVIEWER_PROVIDERS)
         assert {row[1] for row in old_links} == {1}
         new_results = connection.execute(
             """SELECT COUNT(*) FROM research_results r
