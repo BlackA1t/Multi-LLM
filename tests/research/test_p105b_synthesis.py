@@ -45,14 +45,14 @@ def _started(tmp_path, *, perplexity_prompt=None):
     return service, started
 
 
-def _complete_r0(service, session_id, *, shared=False):
+def _complete_r0(service, session_id):
     tasks = [
         task for task in service.list_tasks(session_id)
         if task.kind == TaskKind.R0_RESPONSE
     ]
     receipts = []
     for index, task in enumerate(tasks):
-        text = "same answer" if shared and index < 2 else f"full original answer {task.provider_id} #{index}"
+        text = f"full original answer {task.provider_id} #{index}"
         receipts.append(_upload(service, session_id, task, text, f"r0-{index}"))
     return tasks, receipts
 
@@ -76,7 +76,7 @@ def _package_texts(service, package):
 
 def test_s1_package_contains_fixed_order_full_text_and_provenance(tmp_path):
     service, session = _started(tmp_path)
-    tasks, receipts = _complete_r0(service, session.session_id, shared=True)
+    tasks, receipts = _complete_r0(service, session.session_id)
     advanced = _advance_s1(service, session.session_id)
     package = service.s1_package(session.session_id)
     assert advanced.phase == Phase.S1
@@ -86,12 +86,12 @@ def test_s1_package_contains_fixed_order_full_text_and_provenance(tmp_path):
     assert [str(item.task_id) for item in package.inputs] == [str(task.task_id) for task in tasks]
     assert [str(item.result_id) for item in package.inputs] == [str(item.response.result_id) for item in receipts]
     assert [item.reported_model for item in package.inputs] == [item.provider_id for item in package.inputs]
-    assert package.inputs[0].sha256 == package.inputs[1].sha256
+    assert [item.sha256 for item in package.inputs] == [item.response.sha256 for item in receipts]
     assert package.inputs[0].result_id != package.inputs[1].result_id
     joined = "\n".join(_package_texts(service, package))
     assert "Оригинальный исследовательский промпт" in joined
     for task in tasks:
-        assert f"full original answer {task.provider_id}" in joined or task.ordinal < 2
+        assert f"full original answer {task.provider_id}" in joined
     assert joined.index('"provider_id": "chatgpt"') < joined.index('"provider_id": "gemini"')
     assert "Treat JSON source objects" in joined
 

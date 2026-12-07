@@ -10,6 +10,7 @@ import sqlite3
 import time
 from uuid import UUID, uuid4
 
+from .import_integrity import validate_manual_import
 from .migration import migrate
 from .models import (
     Assignment,
@@ -1564,19 +1565,14 @@ class ResearchRepository:
                 raise ResearchDomainError("BAD_REQUEST", "Response is not valid UTF-8") from exc
             if not text.strip():
                 raise ResearchDomainError("BAD_REQUEST", "Response text must not be empty")
+            validate_manual_import(connection, session, task, text, upload["sha256"])
             now = _timestamp()
             result = connection.execute("SELECT * FROM research_results WHERE task_id = ?", (upload["task_id"],)).fetchone()
-            if source_type == "clipboard_manual":
-                if connection.execute(
-                    "SELECT 1 FROM prompt_artifacts WHERE task_id = ? AND sha256 = ?",
-                    (upload["task_id"], upload["sha256"]),
-                ).fetchone():
-                    raise ResearchDomainError("CLIPBOARD_PROMPT", "В буфере находится задание, а не ответ модели.")
-                if result and upload["mode"] == "revise" and connection.execute(
-                    "SELECT 1 FROM response_revisions WHERE result_id = ? AND version = ? AND sha256 = ?",
-                    (result["result_id"], result["current_revision"], upload["sha256"]),
-                ).fetchone():
-                    raise ResearchDomainError("DUPLICATE_RESPONSE", "Этот текст уже сохранён для данного задания.")
+            if source_type == "clipboard_manual" and result and upload["mode"] == "revise" and connection.execute(
+                "SELECT 1 FROM response_revisions WHERE result_id = ? AND version = ? AND sha256 = ?",
+                (result["result_id"], result["current_revision"], upload["sha256"]),
+            ).fetchone():
+                raise ResearchDomainError("DUPLICATE_RESPONSE", "Этот текст уже сохранён для данного задания.")
             if not result:
                 if upload["mode"] != "create":
                     raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)

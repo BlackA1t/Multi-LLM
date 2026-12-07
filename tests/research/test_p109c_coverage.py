@@ -98,7 +98,7 @@ def test_schema_five_session_keeps_profile_and_new_session_selects_coverage(tmp_
         service.start(session_id, expected_revision=0, idempotency_key=f"{session_id}-start")
         for task in service.list_tasks(session_id):
             if task.kind == TaskKind.R0_RESPONSE:
-                _upload(service, session_id, task, "Synthetic R0", f"{session_id}-r0-{task.provider_id}")
+                _upload(service, session_id, task, f"Synthetic R0 {task.provider_id}", f"{session_id}-r0-{task.provider_id}")
         _advance_s1(service, session_id, key=f"{session_id}-advance-s1")
         s1_package = service.s1_package(session_id)
         s1 = next(task for task in service.list_tasks(session_id) if task.kind == TaskKind.S1_SYNTHESIS)
@@ -110,7 +110,7 @@ def test_schema_five_session_keeps_profile_and_new_session_selects_coverage(tmp_
         assert len({package.package_sha256 for package in reviewer_packages}) == 1
         for task in service.list_tasks(session_id):
             if task.kind == TaskKind.S1_REVIEW:
-                _upload(service, session_id, task, "Synthetic review", f"{session_id}-{task.provider_id}")
+                _upload(service, session_id, task, f"Synthetic review {task.provider_id}", f"{session_id}-{task.provider_id}")
         _advance_s2(service, session_id, key=f"{session_id}-advance-s2")
         s2_package = service.s2_package(session_id)
         assert (s1_package.template_version, s2_package.template_version) == (versions[0], versions[2])

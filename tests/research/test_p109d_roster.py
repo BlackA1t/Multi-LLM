@@ -21,7 +21,7 @@ def test_schema_six_preserves_completed_partial_review_and_unfinished_roster(tmp
     assert tuple(task.provider_id for task in tasks) == REVIEWER_PROVIDERS_V2
     for task in tasks:
         if task.provider_id in ("zai", "claude"):
-            _upload(service, session_id, task, "Synthetic review", f"archive-{task.provider_id}")
+            _upload(service, session_id, task, f"Synthetic review {task.provider_id}", f"archive-{task.provider_id}")
         else:
             _skip(service, task)
     _advance_s2(service, session_id)

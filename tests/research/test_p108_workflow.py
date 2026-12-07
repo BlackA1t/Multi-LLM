@@ -75,7 +75,7 @@ def test_s2_partial_reviews_manifest_and_completion(tmp_path, received):
     assert service.get(session.session_id).status == SessionStatus.COMPLETED_WITH_GAPS
 
 
-def test_clipboard_rejects_task_prompt_and_same_revision_but_accepts_equal_cross_provider_text(tmp_path):
+def test_clipboard_rejects_task_prompt_cross_provider_copy_and_same_revision(tmp_path):
     service, session = _started(tmp_path)
     first, second, *_ = service.list_tasks(session.session_id)
     prompt = service.repository.get_prompt_text(session.session_id, first.task_id)
@@ -86,7 +86,9 @@ def test_clipboard_rejects_task_prompt_and_same_revision_but_accepts_equal_cross
     text = "  ## Синтетический ответ 🚀\n\n**текст**  "
     initial = _upload(service, session.session_id, first, text, "first", source="clipboard_manual")
     assert initial.response.source_type == "clipboard_manual"
-    _upload(service, session.session_id, second, text, "second", source="clipboard_manual")
+    with pytest.raises(ResearchDomainError) as cross_provider:
+        _upload(service, session.session_id, second, text, "second", source="clipboard_manual")
+    assert cross_provider.value.code == "DUPLICATE_RESPONSE"
     with pytest.raises(ResearchDomainError) as duplicate:
         _upload(service, session.session_id, first, text, "duplicate",
                 mode="revise", version=1, source="clipboard_manual")

@@ -87,15 +87,14 @@ def test_draft_intake_can_be_versioned_but_not_changed_after_start(tmp_path):
         )
 
 
-def test_missing_r0_cannot_be_reported_as_full_and_equal_answers_remain_distinct(tmp_path):
+def test_missing_r0_cannot_be_reported_as_full_and_similar_answers_remain_distinct(tmp_path):
     service = ResearchSessionService(tmp_path / "research.db")
     created = service.create(question="main", idempotency_key="create")
     started = service.start(created.session_id, expected_revision=0, idempotency_key="start")
     tasks = service.list_tasks(started.session_id)
-    shared = "identical synthetic answer"
-    first = _store_response(service, started.session_id, tasks[0], shared, "first")
-    second = _store_response(service, started.session_id, tasks[1], shared, "second")
-    assert first.response.sha256 == second.response.sha256
+    first = _store_response(service, started.session_id, tasks[0], "Synthetic answer: A", "first")
+    second = _store_response(service, started.session_id, tasks[1], "Synthetic answer: B", "second")
+    assert first.response.sha256 != second.response.sha256
     assert first.response.result_id != second.response.result_id
     assert first.response.task_id != second.response.task_id
     with pytest.raises(ResearchDomainError, match="explicitly skipped"):
