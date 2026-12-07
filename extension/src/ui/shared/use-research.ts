@@ -268,6 +268,11 @@ export function useResearch() {
     }
   }, [controller, session, taskAction]);
 
+  const sessionId = session?.session_id;
+  const loadReviewerPackages = useCallback(() => sessionId
+    ? controller.reviewerPackages(sessionId)
+    : Promise.reject(new Error("No session")), [controller, sessionId]);
+
   return {
     connection,
     view,
@@ -295,8 +300,7 @@ export function useResearch() {
     pause: session ? () => runMutation(controller.pauseCommand(session)) : null,
     resume: session ? () => runMutation(controller.resumeCommand(session)) : null,
     advance: session ? (gapReason?: string) => runMutation(controller.advanceCommand(session, crypto.randomUUID(), gapReason)) : null,
-    loadPrompt: (taskId: string) => session ? controller.prompt(session.session_id, taskId) : Promise.reject(new Error("No session")),
-    copyPrompt: (taskId: string) => session ? taskAction(() => controller.copyPrompt(session.session_id, taskId)) : Promise.reject(new Error("No session")),
+    openAssignment: (task: ResearchTask) => controller.openAssignment(task.session_id, task.task_id),
     markAwaiting: (taskId: string) => session ? taskAction(() => controller.markAwaiting(session, taskId)) : Promise.reject(new Error("No session")),
     importResponse,
     cancelResponse,
@@ -314,9 +318,7 @@ export function useResearch() {
     prepareReviewers: () => session
       ? taskAction(() => controller.prepareReviewers(session))
       : Promise.reject(new Error("No session")),
-    loadReviewerPackages: () => session
-      ? controller.reviewerPackages(session.session_id)
-      : Promise.reject(new Error("No session")),
+    loadReviewerPackages,
     copyReviewerPart: (packageId: string, partIndex: number) => session
       ? taskAction(() => controller.copyReviewerPart(session.session_id, packageId, partIndex))
       : Promise.reject(new Error("No session")),

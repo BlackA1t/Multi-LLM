@@ -132,17 +132,13 @@ input:hover, textarea:hover { border-color: var(--accent); }
 .question-block { margin: var(--space-5) 0; padding: var(--space-4); border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface-raised); }
 .question-block p { margin-bottom: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .research-prompts { margin: var(--space-5) 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); }
-.research-prompts-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.research-prompts-heading h3 { margin: 0; }
+.research-prompts > h3 { margin: 0; }
 .research-prompt-list { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
 .research-prompt-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; padding-top: var(--space-2); border-top: 1px solid var(--border); }
 .research-prompt-list span { min-width: 0; }
 .research-prompt-list strong, .research-prompt-list small { display: block; overflow-wrap: anywhere; }
 .research-prompt-list small { margin-top: 2px; color: var(--text-secondary); }
 .research-prompt-list button { flex: 0 0 auto; margin: 0; }
-.research-prompts-content { margin-top: var(--space-4); }
-.research-prompts-content h4 { margin: var(--space-4) 0 0; }
-.research-prompts-content .text-viewer { margin-top: var(--space-2); }
 .copy-status { margin: var(--space-3) 0 0; color: var(--text-secondary); font-size: 0.82rem; }
 .sync-label { color: var(--text-secondary); font-size: 0.8rem; }
 
@@ -196,9 +192,7 @@ input:hover, textarea:hover { border-color: var(--accent); }
   .primary-nav svg { display: none; }
   .panel-card { padding: var(--space-4); }
   .session-title-row { display: grid; }
-  .research-prompts-heading, .research-prompt-list li { align-items: stretch; }
-  .research-prompts-heading { display: grid; }
-  .research-prompts-heading .text-button { justify-self: start; }
+  .research-prompt-list li { align-items: stretch; }
   .research-prompt-list li { flex-direction: column; }
   .research-prompt-list button { width: 100%; }
   .task-list > li { grid-template-columns: 30px minmax(0, 1fr); }

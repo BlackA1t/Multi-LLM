@@ -22,8 +22,7 @@ export function ResearchApp() {
   const taskTools = {
     responses: research.responses,
     busy: research.busy,
-    onLoadPrompt: research.loadPrompt,
-    onCopyPrompt: research.copyPrompt,
+    onOpenAssignment: research.openAssignment,
     onAwaiting: research.markAwaiting,
     onImport: research.importResponse,
     onCancelResponse: research.cancelResponse,

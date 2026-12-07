@@ -28,9 +28,3 @@ export function providerById(id: string | null): ProviderDefinition | undefined 
   return PROVIDERS.find((provider) => provider.id === id)
     ?? HISTORICAL_REVIEWERS.find((provider) => provider.id === id);
 }
-
-export function openOfficialProvider(id: string): void {
-  const provider = providerById(id);
-  if (!provider) throw new Error("Unknown provider");
-  void chrome.tabs.create({ url: provider.officialUrl });
-}

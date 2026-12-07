@@ -3,7 +3,7 @@
   "name": "Multi-LLM Research",
   "version": "0.1.0",
   "description": "Локальное управление исследовательскими сессиями Multi-LLM.",
-  "permissions": ["sidePanel", "nativeMessaging", "storage"],
+  "permissions": ["sidePanel", "nativeMessaging", "storage", "tabGroups"],
   "optional_permissions": ["clipboardRead"],
   "background": {
     "service_worker": "background.js",

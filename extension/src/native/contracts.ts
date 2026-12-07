@@ -271,7 +271,13 @@ export interface NativeRequestMessage {
   args: Record<string, unknown>;
 }
 
-export type UiMessage = BridgeStatusMessage | BridgeConnectMessage | NativeRequestMessage;
+export interface OpenAssignmentMessage {
+  kind: "research.open_assignment";
+  sessionId: string;
+  taskId: string;
+}
+
+export type UiMessage = BridgeStatusMessage | BridgeConnectMessage | NativeRequestMessage | OpenAssignmentMessage;
 
 export interface BridgeReply<T = unknown> {
   ok: boolean;
@@ -308,6 +314,7 @@ export function isHelloResult(value: unknown): value is HelloResult {
 export function isUiMessage(value: unknown): value is UiMessage {
   if (!isRecord(value) || typeof value.kind !== "string") return false;
   if (value.kind === "bridge.status" || value.kind === "bridge.connect") return Object.keys(value).length === 1;
+  if (value.kind === "research.open_assignment") return typeof value.sessionId === "string" && typeof value.taskId === "string";
   return value.kind === "native.request"
     && typeof value.op === "string"
     && isRecord(value.args);

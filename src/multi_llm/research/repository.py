@@ -503,7 +503,8 @@ class ResearchRepository:
                     "INVALID_PHASE", "S1 can only be prepared in the active S1 phase"
                 )
             existing = connection.execute(
-                "SELECT 1 FROM s1_packages WHERE session_id = ?", (str(session_id),)
+                """SELECT 1 FROM s1_packages p JOIN research_tasks t ON t.task_id = p.task_id
+                   WHERE p.session_id = ? AND t.status != 'STALE'""", (str(session_id),)
             ).fetchone()
             if existing:
                 current = self._session(session)
@@ -720,7 +721,8 @@ class ResearchRepository:
         gap_reason: str | None,
     ) -> None:
         existing = connection.execute(
-            "SELECT 1 FROM s1_packages WHERE session_id = ?", (session["session_id"],)
+            """SELECT 1 FROM s1_packages p JOIN research_tasks t ON t.task_id = p.task_id
+               WHERE p.session_id = ? AND t.status != 'STALE'""", (session["session_id"],)
         ).fetchone()
         if existing:
             return
@@ -838,7 +840,10 @@ class ResearchRepository:
         self, connection: sqlite3.Connection, session_id: UUID | str
     ) -> S1PackageMetadata:
         row = connection.execute(
-            "SELECT * FROM s1_packages WHERE session_id = ? ORDER BY created_at DESC LIMIT 1",
+            """SELECT p.*, t.status AS task_status FROM s1_packages p
+               JOIN research_tasks t ON t.task_id = p.task_id
+               JOIN research_rounds r ON r.round_id = t.round_id
+               WHERE p.session_id = ? ORDER BY r.ordinal DESC, t.ordinal DESC LIMIT 1""",
             (str(session_id),),
         ).fetchone()
         if not row:
@@ -854,8 +859,8 @@ class ResearchRepository:
         current = connection.execute(
             "SELECT * FROM research_sessions WHERE session_id = ?", (str(session_id),)
         ).fetchone()
-        stale = False
-        if current:
+        stale = row["task_status"] == TaskStatus.STALE.value
+        if current and not stale:
             fresh = build_s1_package(
                 current["question"], self._collect_s1_inputs(connection, current),
                 template_version=row["template_version"],
@@ -893,7 +898,7 @@ class ResearchRepository:
                  ON v.result_id = r.result_id AND v.version = r.current_revision
                JOIN s1_result_links l ON l.result_id = r.result_id
                JOIN s1_packages p ON p.package_id = l.package_id
-               WHERE t.session_id = ? AND t.kind = ?
+               WHERE t.session_id = ? AND t.kind = ? AND t.status != 'STALE'
                ORDER BY t.created_at DESC LIMIT 1""",
             (session["session_id"], TaskKind.S1_SYNTHESIS.value),
         ).fetchone()
@@ -1309,15 +1314,18 @@ class ResearchRepository:
             ).fetchone()
             if not task_row:
                 raise ResearchDomainError("NOT_FOUND", "Research task was not found")
-            if require_active_independent and Phase(task_row["phase"]) != Phase(session_row["phase"]):
+            phase = Phase(session_row["phase"])
+            task_phase = Phase(task_row["phase"])
+            reopening = restore_only and (task_phase, phase) in {(Phase.R0, Phase.S1), (Phase.S1_REVIEW, Phase.S2)}
+            if require_active_independent and task_phase != phase and not reopening:
                 raise ResearchDomainError("INVALID_PHASE", "Task is not part of the active phase")
             skipping = status == TaskStatus.SKIPPED_WITH_REASON
             restoring = status == TaskStatus.PROMPT_READY and task_row["status"] == TaskStatus.SKIPPED_WITH_REASON.value
             if restore_only and not restoring:
                 raise ResearchDomainError("INVALID_PHASE", "Only skipped tasks can be restored")
             if skipping or restoring:
-                self._active_response_task(connection, session_row, task_id)
-                if Phase(task_row["phase"]) != Phase(session_row["phase"]) or TaskKind(task_row["kind"]) not in {
+                self._active_response_task(connection, session_row, task_id, allow_prior_r0=reopening)
+                if TaskKind(task_row["kind"]) not in {
                     TaskKind.R0_RESPONSE, TaskKind.SEARCH_EVIDENCE, TaskKind.S1_REVIEW,
                 }:
                     raise ResearchDomainError("INVALID_PHASE", "Only current research and review assignments can be skipped or restored")
@@ -1328,9 +1336,10 @@ class ResearchRepository:
                    WHERE task_id = ?""",
                 (status.value, gap_reason, now, str(task_id)),
             )
+            session_gap = self._reopen_input_phase(connection, session_row, task_phase, now) if reopening else session_row["gap_reason"]
             updated_session = self._update_session(
-                connection, session_row, phase=Phase(session_row["phase"]),
-                status=SessionStatus(session_row["status"]), gap_reason=session_row["gap_reason"], now=now,
+                connection, session_row, phase=task_phase if reopening else phase,
+                status=SessionStatus(session_row["status"]), gap_reason=session_gap, now=now,
             )
             event_type = "task.skipped_by_user" if skipping else "task.restored_by_user" if restoring else "task.status_changed"
             event_id = self._event(connection, str(session_id), event_type, str(task_id), updated_session.revision, now)
@@ -1692,7 +1701,7 @@ class ResearchRepository:
             session = self._locked_session(connection, session_id, expected_revision)
             if session["status"] != SessionStatus.ACTIVE.value:
                 raise ResearchDomainError("INVALID_PHASE", "Only an active session can cancel a response")
-            task = self._active_response_task(connection, session, task_id)
+            task = self._active_response_task(connection, session, task_id, allow_prior_r0=True)
             result = connection.execute(
                 "SELECT * FROM research_results WHERE task_id = ?", (str(task_id),),
             ).fetchone()
@@ -1701,23 +1710,8 @@ class ResearchRepository:
             if result["current_revision"] != expected_result_version:
                 raise StaleRevisionError()
             now = _timestamp()
-            phase = Phase(session["phase"])
             task_phase = Phase(task["phase"])
-            gap_reason = session["gap_reason"]
-            if phase == Phase.S2 and task_phase != Phase.S2:
-                r0 = self._get_s1_package(connection, session_id)
-                gap_reason = None if r0.r0_complete else "R0: участники пропущены пользователем"
-            if task_phase != phase:
-                # S1 and reviews can be corrected while their downstream stages are active.
-                affected = (TaskKind.S1_REVIEW.value, TaskKind.S2_SYNTHESIS.value) if task_phase == Phase.S1 else (
-                    TaskKind.S2_SYNTHESIS.value,
-                )
-                placeholders = ",".join("?" for _ in affected)
-                connection.execute(
-                    f"""UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ?
-                        WHERE session_id = ? AND kind IN ({placeholders}) AND status != ?""",
-                    (TaskStatus.STALE.value, now, str(session_id), *affected, TaskStatus.STALE.value),
-                )
+            gap_reason = self._reopen_input_phase(connection, session, task_phase, now)
             connection.execute(
                 """UPDATE research_tasks SET status = ?, gap_reason = NULL, revision = revision + 1,
                           updated_at = ? WHERE task_id = ?""",
@@ -1736,6 +1730,27 @@ class ResearchRepository:
                 (operation, idempotency_key, str(session_id), str(task_id), digest, updated.model_dump_json(), now),
             )
             return updated
+
+    def _reopen_input_phase(
+        self, connection: sqlite3.Connection, session: sqlite3.Row, task_phase: Phase, now: str
+    ) -> str | None:
+        phase = Phase(session["phase"])
+        if task_phase == phase:
+            return session["gap_reason"]
+        downstream = (Phase.S1, Phase.S1_REVIEW, Phase.S2)
+        affected = downstream if task_phase == Phase.R0 else downstream[downstream.index(task_phase) + 1:]
+        placeholders = ",".join("?" for _ in affected)
+        connection.execute(
+            f"""UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ?
+                WHERE session_id = ? AND phase IN ({placeholders}) AND status != ?""",
+            (TaskStatus.STALE.value, now, session["session_id"], *(item.value for item in affected), TaskStatus.STALE.value),
+        )
+        if task_phase == Phase.R0:
+            return None
+        if phase == Phase.S2:
+            r0 = self._get_s1_package(connection, session["session_id"])
+            return None if r0.r0_complete else "R0: участники пропущены пользователем"
+        return session["gap_reason"]
 
     def list_responses(self, session_id: UUID | str, task_id: UUID | str | None = None) -> list[ResponseMetadata]:
         sql = """SELECT r.result_id, r.task_id, r.current_revision AS version, r.source_type,
@@ -1780,7 +1795,7 @@ class ResearchRepository:
 
     def _active_response_task(
         self,
-        connection: sqlite3.Connection, session: sqlite3.Row, task_id: UUID | str
+        connection: sqlite3.Connection, session: sqlite3.Row, task_id: UUID | str, *, allow_prior_r0: bool = False
     ) -> sqlite3.Row:
         phase = Phase(session["phase"])
         task = connection.execute(
@@ -1798,7 +1813,10 @@ class ResearchRepository:
             and Phase(task["phase"]) == Phase.S1
         )
         prior_review_revision = phase == Phase.S2 and kind == TaskKind.S1_REVIEW and Phase(task["phase"]) == Phase.S1_REVIEW
-        if Phase(task["phase"]) != phase and not prior_s1_revision and not prior_review_revision and not completed_s2_revision:
+        prior_r0 = allow_prior_r0 and phase == Phase.S1 and Phase(task["phase"]) == Phase.R0 and kind in {
+            TaskKind.R0_RESPONSE, TaskKind.SEARCH_EVIDENCE,
+        }
+        if Phase(task["phase"]) != phase and not (prior_r0 or prior_s1_revision or prior_review_revision or completed_s2_revision):
             raise ResearchDomainError("INVALID_PHASE", "Task is not part of the active phase")
         allowed = {
             Phase.R0: {TaskKind.R0_RESPONSE, TaskKind.SEARCH_EVIDENCE},
@@ -1807,7 +1825,7 @@ class ResearchRepository:
             Phase.S2: {TaskKind.S1_SYNTHESIS, TaskKind.S1_REVIEW, TaskKind.S2_SYNTHESIS},
             Phase.DONE: {TaskKind.S2_SYNTHESIS},
         }
-        if kind not in allowed.get(phase, set()):
+        if not prior_r0 and kind not in allowed.get(phase, set()):
             raise ResearchDomainError("INVALID_PHASE", "Task cannot accept a manual response")
         if kind == TaskKind.S1_REVIEW:
             package = connection.execute(

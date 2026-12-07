@@ -38,8 +38,7 @@ const task: ResearchTask = {
 
 const taskTools = (onImport = vi.fn().mockResolvedValue(undefined)) => ({
   responses: [] as ResponseMetadata[], busy: false,
-  onLoadPrompt: vi.fn().mockResolvedValue({ text: "stored prompt", version: 1, sha256: "a".repeat(64) }),
-  onCopyPrompt: vi.fn().mockResolvedValue(undefined),
+  onOpenAssignment: vi.fn().mockResolvedValue(undefined),
   onAwaiting: vi.fn().mockResolvedValue(undefined),
   onImport,
   onCancelResponse: vi.fn().mockResolvedValue(undefined),
@@ -70,11 +69,9 @@ it("keeps research navigation and opens model sites from the Side Panel", async 
     "response.list": { items: [] },
   };
   const ipc = chrome.runtime.sendMessage as unknown as ReturnType<typeof vi.fn>;
-  const tabs = vi.mocked(chrome.tabs.create);
   ipc.mockImplementation(async ({ op }: { op?: string }) => ({
     ok: true, connectionState: "CONNECTED", result: op ? replies[op] : undefined,
   }));
-  tabs.mockClear();
   const user = userEvent.setup();
   render(<ResearchApp />);
   const header = within(screen.getByRole("banner"));
@@ -85,9 +82,9 @@ it("keeps research navigation and opens model sites from the Side Panel", async 
   await user.click(nav.getByRole("button", { name: "История" }));
   await user.click(await screen.findByRole("button", { name: /Безопасный рендер/ }));
   expect(await screen.findByRole("heading", { name: "Безопасный рендер" })).toBeVisible();
-  expect(tabs).not.toHaveBeenCalled();
+  expect(ipc).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "research.open_assignment" }));
   await user.click(screen.getByRole("button", { name: "Открыть сайт" }));
-  expect(tabs).toHaveBeenCalledExactlyOnceWith({ url: "https://gemini.google.com/" });
+  expect(ipc).toHaveBeenCalledWith({ kind: "research.open_assignment", sessionId: active.session_id, taskId: task.task_id });
   await user.click(nav.getByRole("button", { name: "Новая" }));
   expect(screen.getByRole("heading", { name: "Сформулируйте исследование" })).toBeVisible();
   await user.click(nav.getByRole("button", { name: "Сессия" }));
@@ -157,7 +154,7 @@ describe("UI safety and feedback", () => {
     const tools = taskTools();
     const { rerender } = render(<TaskList tasks={[task]} phase="R0" tools={tools} />);
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Задание", "Копировать", "Открыть сайт", "Импорт ответа", "Пропустить",
+      "Открыть сайт", "Импорт ответа", "Пропустить",
     ]);
     await user.click(screen.getByRole("button", { name: "Пропустить" }));
     expect(tools.onSkip).toHaveBeenCalledWith(task.task_id, "Пропущено пользователем");
@@ -176,7 +173,7 @@ describe("UI safety and feedback", () => {
   it("renders expanded research text as text rather than HTML", async () => {
     const user = userEvent.setup();
     const { container } = render(<SessionOverview session={session} tasks={[]} syncing={false} />);
-    await user.click(screen.getByRole("button", { name: "Показать тексты" }));
+    await user.click(screen.getByRole("button", { name: "Просмотреть промпт Основной R0" }));
     expect(screen.getByText(session.question)).toBeVisible();
     expect(container.querySelector("img")).toBeNull();
   });
@@ -277,19 +274,21 @@ describe("UI safety and feedback", () => {
     const { container, rerender } = render(<SessionOverview session={active} tasks={[]} syncing={false} />);
     expect(screen.getByRole("heading", { name: "Промпты исследования" })).toBeVisible();
     expect(container.querySelector(".research-prompts pre")).toBeNull();
-    const disclosure = screen.getByRole("button", { name: "Показать тексты" });
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    const disclosure = screen.getByRole("button", { name: "Просмотреть промпт Основной R0" });
     await user.click(screen.getByRole("button", { name: "Копировать Основной R0" }));
     await user.click(screen.getByRole("button", { name: "Копировать Perplexity" }));
     expect(writeText.mock.calls).toEqual([[active.question], [active.perplexity_prompt]]);
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("dialog")).toBeNull();
     disclosure.focus();
     await user.keyboard("{Enter}");
-    expect(container.querySelector("#research-prompts-content pre")?.textContent).toBe("Полный R0\nбез сокращения");
+    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toBe("Полный R0\nбез сокращения");
+    expect(screen.queryByText("Полный поиск")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Просмотреть промпт Perplexity" }));
     expect(screen.getByText("Полный поиск")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Скрыть тексты" }));
+    await user.click(screen.getByRole("button", { name: "Закрыть" }));
     rerender(<SessionOverview session={{ ...active, phase: "S1" }} tasks={[]} syncing={false} />);
-    expect(screen.getByRole("button", { name: "Показать тексты" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("omits the Perplexity row when no search prompt exists", () => {
@@ -340,7 +339,7 @@ describe("UI safety and feedback", () => {
       role: "s1_reviewer",
     };
     const tools = taskTools();
-    tools.onLoadReviewerPackages.mockResolvedValue([{
+    const reviewerPackage = {
       package_id: "523e4567-e89b-42d3-a456-426614174000",
       session_id: session.session_id,
       task_id: reviewer.task_id,
@@ -362,14 +361,19 @@ describe("UI safety and feedback", () => {
         { part_index: 1, prompt_id: "r1", size_bytes: 300_000, sha256: "e".repeat(64) },
       ],
       created_at: session.created_at,
-    }]);
+    };
     const reviewers = [reviewer, { ...reviewer, task_id: "claude", provider_id: "claude", ordinal: 1 }];
+    tools.onLoadReviewerPackages.mockResolvedValue([
+      reviewerPackage,
+      { ...reviewerPackage, package_id: "claude-package", task_id: "claude", provider_id: "claude" },
+    ]);
     render(<TaskList tasks={reviewers} phase="S1_REVIEW" tools={tools} />);
     expect(screen.getByText("Независимая проверка S1: 0/2")).toBeVisible();
     for (const label of ["Z.ai (GLM)", "Claude"]) expect(screen.getByText(label)).toBeVisible();
     for (const label of ["Kimi", "Mistral"]) expect(screen.queryByText(label)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Показать пакеты" }));
-    expect(screen.getByText("Скопировано частей: 0/2")).toBeVisible();
+    const common = await screen.findByRole("region", { name: "Общий промпт рецензирования" });
+    expect(within(common).getByText("Скопировано частей: 0/2")).toBeVisible();
+    expect(within(common).getAllByRole("button", { name: "Просмотреть" })).toHaveLength(2);
     await user.click(screen.getAllByRole("button", { name: "Копировать" })[0]);
     expect(tools.onCopyReviewerPart).toHaveBeenCalledWith(
       "523e4567-e89b-42d3-a456-426614174000", 0,

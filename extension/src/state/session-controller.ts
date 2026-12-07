@@ -55,6 +55,10 @@ export class UiBridgeError extends Error {
 }
 
 export class NativeClient {
+  async openAssignment(sessionId: string, taskId: string): Promise<void> {
+    const reply = await chrome.runtime.sendMessage({ kind: "research.open_assignment", sessionId, taskId }) as BridgeReply;
+    if (!reply.ok) throw new Error("Не удалось открыть вкладку задания.");
+  }
   async status(): Promise<ConnectionState> {
     const message: BridgeStatusMessage = { kind: "bridge.status" };
     const reply = await chrome.runtime.sendMessage(message) as BridgeReply;
@@ -108,6 +112,10 @@ export class SessionController {
 
   reconnect(): Promise<ConnectionState> {
     return this.client.connect();
+  }
+
+  openAssignment(sessionId: string, taskId: string): Promise<void> {
+    return this.client.openAssignment(sessionId, taskId);
   }
 
   create(question: string, title: string | undefined, perplexityPrompt: string | undefined, idempotencyKey: string): Promise<ResearchSession> {
