@@ -8,20 +8,20 @@ const bridge = new NativeBridge();
 const tabs = new ResearchTabs(SYNTHETIC_CLIPBOARD
   ? (provider) => chrome.runtime.getURL(`synthetic-copy.html#${provider}`) : undefined);
 const request = bridge.request.bind(bridge);
-const clipboard = SYNTHETIC_CLIPBOARD ? new ClipboardController(request, async (receipt) => {
+const clipboard = new ClipboardController(request, async (receipt) => {
   const sessionId = receipt.task.session_id;
   await afterResearchMutation(request, tabs, "response.upload.commit", { session_id: sessionId }, receipt).catch(() => undefined);
   void chrome.runtime.sendMessage({ kind: "session.changed", sessionId }).catch(() => undefined);
-}) : undefined;
-if (clipboard) {
-  chrome.runtime.onConnect.addListener((port) => clipboard.connect(port));
-  chrome.tabs.onActivated.addListener(() => { void clipboard.invalidate(); });
-  chrome.tabs.onRemoved.addListener(() => { void clipboard.invalidate(); });
-  chrome.tabs.onUpdated.addListener((_, change) => {
-    if (change.status === "loading" || change.url) void clipboard.invalidate();
-  });
-  chrome.windows.onFocusChanged.addListener(() => { void clipboard.invalidate(); });
-}
+});
+chrome.runtime.onConnect?.addListener((port) => clipboard.connect(port));
+chrome.tabs.onActivated?.addListener(() => { void clipboard.invalidate(); });
+chrome.tabs.onRemoved?.addListener(() => { void clipboard.invalidate(); });
+chrome.tabs.onUpdated?.addListener((_, change) => {
+  if (change.status === "loading" || change.url) void clipboard.invalidate();
+});
+chrome.windows?.onFocusChanged?.addListener(() => { void clipboard.invalidate(); });
+chrome.permissions?.onAdded.addListener(() => { void clipboard.invalidate(); });
+chrome.permissions?.onRemoved.addListener(() => { void clipboard.invalidate(); });
 const MUTATIONS = new Set([
   "session.create", "session.update_intake", "session.start", "session.pause", "session.resume", "session.advance",
   "s1.package.prepare", "review.package.prepare", "s2.package.prepare",
@@ -63,7 +63,7 @@ async function handleMessage(message: UiMessage): Promise<BridgeReply> {
       return { ok: true, connectionState: bridge.connectionState };
     }
     if (message.kind === "bridge.connect") {
-      clipboard?.stop();
+      clipboard.stop();
       const result = await bridge.reconnect();
       return { ok: true, result, connectionState: bridge.connectionState };
     }
@@ -73,13 +73,14 @@ async function handleMessage(message: UiMessage): Promise<BridgeReply> {
     }
     if (message.op.startsWith("clipboard.")) throw new BridgeFailure("BAD_REQUEST", "Внутренняя операция");
     const isCopy = ["task.prompt.copy", "s1.package.part.copy", "review.package.part.copy", "s2.package.part.copy"].includes(message.op);
-    const result = clipboard?.enabled(message.args.session_id) && (MUTATIONS.has(message.op) || isCopy)
+    const result = clipboard.enabled(message.args.session_id) && (MUTATIONS.has(message.op) || isCopy)
       ? await clipboard.suspended(() => isCopy ? copyTransport(message.op, message.args) : request(message.op, message.args))
       : await request(message.op, message.args);
     if (MUTATIONS.has(message.op)) {
+      if (message.op === "session.pause" && clipboard.enabled(message.args.session_id)) clipboard.stop();
       // The confirmed write remains successful if an optional browser effect or a follow-up transition fails.
       const after = () => afterResearchMutation(request, tabs, message.op, message.args, result);
-      await (clipboard?.enabled(message.args.session_id) ? clipboard.suspended(after) : after()).catch(() => undefined);
+      await (clipboard.enabled(message.args.session_id) ? clipboard.suspended(after) : after()).catch(() => undefined);
       const sessionId = typeof message.args.session_id === "string"
         ? message.args.session_id
         : typeof result === "object" && result && "session_id" in result

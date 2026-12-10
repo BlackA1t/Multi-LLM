@@ -42,6 +42,10 @@ def chrome_parent():
     open_process = _api(kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
     image = _api(kernel, "QueryFullProcessImageNameW", w.BOOL, w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD))
     process_times = _api(kernel, "GetProcessTimes", w.BOOL, w.HANDLE, *([ctypes.POINTER(w.FILETIME)] * 4))
+    session_id = _api(kernel, "ProcessIdToSessionId", w.BOOL, w.DWORD, ctypes.POINTER(w.DWORD))
+    host_session = w.DWORD()
+    if not session_id(os.getpid(), ctypes.byref(host_session)) or host_session.value == 0:
+        return None
     handle = snapshot(2, 0)
     if not handle or handle == w.HANDLE(-1).value:
         return None
@@ -58,7 +62,15 @@ def chrome_parent():
 
     current = os.getpid()
     child_creation = None
+    approved_images = {
+        PureWindowsPath(base) / "Google/Chrome/Application/chrome.exe"
+        for variable in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA")
+        if (base := os.environ.get(variable))
+    }
     for _ in range(6):
+        parent_session = w.DWORD()
+        if not session_id(current, ctypes.byref(parent_session)) or parent_session.value != host_session.value:
+            return None
         process = open_process(0x1000, False, current)
         if not process:
             return None
@@ -73,7 +85,7 @@ def chrome_parent():
             if child_creation is not None and created > child_creation:
                 return None
             executable = PureWindowsPath(buffer.value)
-            if executable.name.lower() == "chrome.exe" and executable.parent.name.lower() == "application":
+            if executable in approved_images:
                 return current
             if executable.name.lower() not in {"python.exe", "pythonw.exe", "multi-llm-native-host.exe", "cmd.exe"}:
                 return None
@@ -88,6 +100,10 @@ class Win32Clipboard:
         self.chrome_pid = chrome_pid
         user = ctypes.WinDLL("user32", use_last_error=True)
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = _api(kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+        self.chrome_handle = open_process(0x00100000, False, chrome_pid) if chrome_pid else None
+        self.wait_process = _api(kernel, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+        self.close_handle = _api(kernel, "CloseHandle", w.BOOL, w.HANDLE)
         self.sequence = _api(user, "GetClipboardSequenceNumber", w.DWORD)
         self.foreground = _api(user, "GetForegroundWindow", w.HWND)
         self.owner = _api(user, "GetClipboardOwner", w.HWND)
@@ -124,6 +140,8 @@ class Win32Clipboard:
         return value.value
 
     def context_window(self):
+        if not self.chrome_handle or self.wait_process(self.chrome_handle, 0) != 0x102:
+            return None
         foreground = self.foreground()
         if not foreground or self.window_pid(foreground) != self.chrome_pid:
             return None
@@ -206,3 +224,6 @@ class Win32Clipboard:
             self.thread.join(1)
             if self.thread.is_alive():
                 raise RuntimeError("Clipboard listener failed to stop")
+        if self.chrome_handle:
+            self.close_handle(self.chrome_handle)
+            self.chrome_handle = None

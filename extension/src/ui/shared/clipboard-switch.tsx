@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { SYNTHETIC_CLIPBOARD } from "../../state/clipboard-capture";
+import { requestClipboardOrigin, SYNTHETIC_CLIPBOARD } from "../../state/clipboard-capture";
+import { providerById } from "../../state/provider-catalog";
 
 const LABELS: Record<string, string> = {
   DISABLED: "Выключен", SUSPENDED: "Приостановлен", WAITING: "Ожидание ответа",
@@ -10,20 +11,24 @@ export function ClipboardSwitch({ sessionId, active }: { sessionId: string; acti
   const port = useRef<chrome.runtime.Port | undefined>(undefined);
   const [status, setStatus] = useState("DISABLED");
   const [provider, setProvider] = useState<string | null>(null);
-  const [available, setAvailable] = useState(false);
+  const [permission, setPermission] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [pending, setPending] = useState(false);
 
-  useEffect(() => {
-    setStatus("DISABLED");
-    setProvider(null);
-    setAvailable(false);
-    if (!SYNTHETIC_CLIPBOARD || !active) return;
+  function connect() {
+    if (port.current) return port.current;
     const connection = chrome.runtime.connect({ name: "clipboard-control" });
     port.current = connection;
-    setAvailable(true);
     connection.onMessage.addListener((message) => {
-      if (message?.kind === "clipboard.status" && Object.hasOwn(LABELS, message.state)) {
+      if (port.current === connection && message?.kind === "clipboard.status" &&
+          Object.hasOwn(LABELS, message.state)) {
+        setPending(false);
         setStatus(message.state);
         setProvider(typeof message.provider === "string" ? message.provider : null);
+        setPermission(typeof message.permission === "string" ? message.permission : null);
+        setReason(message.reason === "unavailable" ? "Не удалось подключить захват к Native Host."
+          : message.reason === "rejected" ? "Буфер не прошёл проверку автоимпорта. Проверьте ответ или импортируйте вручную."
+          : "");
       }
     });
     connection.onDisconnect.addListener(() => {
@@ -31,21 +36,48 @@ export function ClipboardSwitch({ sessionId, active }: { sessionId: string; acti
         port.current = undefined;
         setStatus("DISABLED");
         setProvider(null);
-        setAvailable(false);
+        setPermission(null);
+        setPending(false);
+        setReason("Соединение с автоимпортом закрыто. При необходимости включите его снова.");
       }
     });
+    return connection;
+  }
+
+  useEffect(() => {
+    setStatus("DISABLED");
+    setProvider(null);
+    setPermission(null);
+    setPending(false);
+    setReason("");
     return () => {
-      if (port.current === connection) port.current = undefined;
-      connection.disconnect();
+      const connection = port.current;
+      port.current = undefined;
+      connection?.disconnect();
     };
   }, [sessionId, active]);
 
-  if (!SYNTHETIC_CLIPBOARD) return null;
   const enabled = status !== "DISABLED";
-  return <section aria-label="Синтетический автоимпорт">
-    <label><input type="checkbox" checked={enabled} disabled={!active || !available} onChange={(event) => {
-      port.current?.postMessage({ kind: event.target.checked ? "enable" : "disable", sessionId });
-    }} /> Автоимпорт синтетических ответов</label>
-    <p role="status">{LABELS[status]}{provider ? ` · ${provider}` : ""}</p>
+  return <section aria-label={SYNTHETIC_CLIPBOARD ? "Синтетический автоимпорт" : "Автоимпорт ответов"}>
+    <label><input type="checkbox" checked={enabled}
+      disabled={!active || pending || typeof chrome.runtime.connect !== "function"}
+      onChange={(event) => {
+        setPending(true);
+        setReason("");
+        try {
+          connect().postMessage({ kind: event.target.checked ? "enable" : "disable", sessionId });
+        } catch {
+          setPending(false);
+          setReason("Не удалось подключить автоимпорт.");
+        }
+      }} /> {SYNTHETIC_CLIPBOARD ? "Автоимпорт синтетических ответов" : "Автоимпорт ответов"}</label>
+    <p role="status">{pending ? "Подключение…" : LABELS[status]}
+      {provider ? ` · ${SYNTHETIC_CLIPBOARD ? provider : providerById(provider)?.label ?? provider}` : ""}
+      {reason && ` · ${reason}`}</p>
+    {permission && <button type="button" onClick={() => {
+      void requestClipboardOrigin(permission).then((granted) => {
+        if (!granted) setReason("Разрешение не выдано. Ручной импорт по-прежнему доступен.");
+      });
+    }}>Разрешить {providerById(permission)?.label ?? permission}</button>}
   </section>;
 }

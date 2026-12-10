@@ -28,3 +28,18 @@ export function providerById(id: string | null): ProviderDefinition | undefined 
   return PROVIDERS.find((provider) => provider.id === id)
     ?? HISTORICAL_REVIEWERS.find((provider) => provider.id === id);
 }
+
+export function clipboardOrigin(id: string): string | undefined {
+  const provider = PROVIDERS.find((item) => item.id === id);
+  return provider && new URL(provider.officialUrl).origin;
+}
+
+export function matchesClipboardOrigin(url: string | undefined, origin: string): boolean {
+  if (!url?.startsWith("https://")) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === origin && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}

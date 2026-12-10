@@ -7,7 +7,7 @@ from threading import Lock
 
 from pydantic import ValidationError
 
-from .clipboard_capture import CAPTURE_OPS, synthetic_enabled
+from .clipboard_capture import CAPTURE_OPS, EXTENSION_ORIGIN, synthetic_enabled
 from .clipboard_listener import Win32Clipboard, chrome_parent
 from .clipboard_port import ClipboardPort
 from .native_protocol import FrameError, NativeDispatcher, RequestEnvelope, read_message, write_message
@@ -44,7 +44,8 @@ def _database_path() -> Path:
     return path
 
 
-def run(stdin: object, stdout: object, service: ResearchSessionService, *, origin="", capture_factory=None) -> int:
+def run(stdin: object, stdout: object, service: ResearchSessionService, *,
+        origin="", capture_factory=None, synthetic=False) -> int:
     dispatcher = NativeDispatcher(service)
     write_lock = Lock()
 
@@ -52,7 +53,7 @@ def run(stdin: object, stdout: object, service: ResearchSessionService, *, origi
         with write_lock:
             write_message(stdout, message)
 
-    port = ClipboardPort(service, origin, emit, capture_factory)
+    port = ClipboardPort(service, origin, emit, capture_factory, synthetic=synthetic)
     try:
         while True:
             try:
@@ -104,9 +105,12 @@ def main() -> None:
     path = _database_path()
     service = ResearchSessionService(path)
     origin = sys.argv[1] if len(sys.argv) > 1 else ""
-    pid = chrome_parent() if synthetic_enabled(path, origin) else None
+    synthetic = os.environ.get("MULTI_LLM_SYNTHETIC_CLIPBOARD") == "1"
+    capture_allowed = (os.name == "nt" and EXTENSION_ORIGIN.fullmatch(origin)
+                       and (not synthetic or synthetic_enabled(path, origin)))
+    pid = chrome_parent() if capture_allowed else None
     raise SystemExit(run(stdin, stdout, service, origin=origin,
-                         capture_factory=(lambda: Win32Clipboard(pid)) if pid else None))
+                         capture_factory=(lambda: Win32Clipboard(pid)) if pid else None, synthetic=synthetic))
 
 
 if __name__ == "__main__":

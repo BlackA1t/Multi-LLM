@@ -13,8 +13,10 @@ import pytest
 
 from multi_llm.research.clipboard_capture import CAPTURE_OPS, ClipboardCapture, Context, synthetic_enabled
 from multi_llm.research.clipboard_listener import ClipboardIdentity, Win32Clipboard
+from multi_llm.research.clipboard_port import TabContext
 from multi_llm.research.native_host import _binary_stdio, run
 from multi_llm.research.native_protocol import encode_message, read_message, write_message
+from multi_llm.research.provider_catalog import CLIPBOARD_ORIGINS
 from multi_llm.research.response_envelope import parse_response
 from multi_llm.research.service import ResearchSessionService
 from multi_llm.research.workflow import ResearchDomainError
@@ -130,6 +132,46 @@ def test_stale_context_and_expired_lease_cannot_supply_a_probe():
     assert capture.probe() is None
 
 
+def test_operational_lease_survives_idle_but_cannot_admit_an_old_event():
+    current_time = [0]
+    reads = []
+    events = []
+    clipboard = FixtureClipboard(None)
+    identity = ClipboardIdentity(2, 91, 92, 25)
+    clipboard.identity = lambda: identity
+    clipboard.read = lambda *args: reads.append(True)
+    capture = ClipboardCapture(None, clipboard, events.append, "session", "worker", ORIGIN,
+                               clock=lambda: current_time[0], ttl=None)
+    current_time[0] = 3600
+    assert capture.active()
+    context = Context(0, "task", "alice", 1, 2, 3, 91)
+    capture.current = context
+    capture.samples.append((3598.9, context))
+    capture._candidate(identity, 3599, context)
+    assert reads == []
+    capture.stop()
+    assert not capture.active()
+
+
+@pytest.mark.parametrize("provider, url", [
+    ("chatgpt", "https://chatgpt.com"),
+    ("chatgpt", "https://chatgpt.com.attacker.invalid"),
+    ("chatgpt", "https://chatgpt.com/path"),
+    ("chatgpt", "http://chatgpt.com"),
+    ("deepseek", "https://chatgpt.com"),
+    ("kimi", "https://www.kimi.com"),
+])
+def test_capture_context_checks_exact_production_origin_and_mode(provider, url):
+    proposed = TabContext(task_id=uuid4(), provider_id=provider, revision=1, window_id=2,
+                          tab_id=3, page_origin=url)
+    assert proposed.matches(ORIGIN, synthetic=False) is (provider == "chatgpt" and url == "https://chatgpt.com")
+    assert not proposed.matches(ORIGIN, synthetic=True)
+    fixture = proposed.model_copy(update={"page_origin": None,
+                                          "fixture_url": ORIGIN + "synthetic-copy.html#" + provider})
+    assert fixture.matches(ORIGIN, synthetic=True)
+    assert not fixture.matches(ORIGIN, synthetic=False)
+
+
 def test_stale_scope_and_manual_rpc_cannot_impersonate_auto(tmp_path):
     service, session, tasks = started(tmp_path / "test.db")
     task = tasks["alice"]
@@ -192,11 +234,12 @@ class FixtureClipboard:
 
 
 class NativeClient:
-    def __init__(self, process):
+    def __init__(self, process, synthetic):
         self.process, self.queue = process, Queue()
         self.generation = 0
         self.context, self.lease = None, None
         self.frames = []
+        self.synthetic = synthetic
 
         def receive():
             while (frame := read_message(process.stdout)) is not None:
@@ -229,7 +272,9 @@ class NativeClient:
         self.generation += 1
         self.context = None if task is None else {
             "task_id": str(task.task_id), "provider_id": task.provider_id, "revision": revision,
-            "window_id": 1, "tab_id": self.generation + 1, "fixture_url": ORIGIN + "synthetic-copy.html#" + task.provider_id,
+            "window_id": 1, "tab_id": self.generation + 1,
+            **({"fixture_url": ORIGIN + "synthetic-copy.html#" + task.provider_id} if self.synthetic
+               else {"page_origin": CLIPBOARD_ORIGINS[task.provider_id]}),
         }
         self.send("clipboard.capture.invalidate", {**self.lease, "generation": self.generation})
 
@@ -246,15 +291,17 @@ def update_fixture(path, sequence, **values):
     target.replace(path)
 
 
-def test_native_port_sequential_capture_pause_resume_and_privacy(tmp_path):
+@pytest.mark.parametrize("synthetic", [True, False], ids=["fixture-origin", "operational-origin"])
+def test_native_port_sequential_capture_pause_resume_and_privacy(tmp_path, synthetic):
     db = tmp_path / "test.db"
     fixture = tmp_path / "fixture.json"
     update_fixture(fixture, 10)
     service, session, tasks = started(db, perplexity="Synthetic optional search")
     sid = str(session.session_id)
-    command = [sys.executable, "-u", str(Path(__file__).resolve()), str(db), str(fixture)]
+    command = [sys.executable, "-u", str(Path(__file__).resolve()), str(db), str(fixture),
+               "synthetic" if synthetic else "operational"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        client = NativeClient(process)
+        client = NativeClient(process, synthetic)
         try:
             hello = client.request("system.hello", {})
             assert set(CAPTURE_OPS) <= set(hello["result"]["operations"])
@@ -299,6 +346,7 @@ def test_native_port_sequential_capture_pause_resume_and_privacy(tmp_path):
                     revision = advanced.revision
             assert service.get(sid).phase == "DONE"
             assert service.get(sid).status == "COMPLETED"
+            client.until(lambda frame: frame.get("state") == "DISABLED")
             assert len(service.list_responses(sid)) == 13
             assert fixture.with_suffix(".reads").read_text().splitlines() == expected_reads
             assert PRIVATE_TEST_TEXT not in json.dumps(client.frames)
@@ -341,4 +389,5 @@ if __name__ == "__main__":
     else:
         source, sink = _binary_stdio()
         raise SystemExit(run(source, sink, ResearchSessionService(sys.argv[1]), origin=ORIGIN,
-                             capture_factory=lambda: FixtureClipboard(Path(sys.argv[2]))))
+                             capture_factory=lambda: FixtureClipboard(Path(sys.argv[2])),
+                             synthetic=sys.argv[3] == "synthetic"))

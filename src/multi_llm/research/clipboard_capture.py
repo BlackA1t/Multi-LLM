@@ -15,7 +15,7 @@ from .workflow import ResearchDomainError
 
 GUARD, MAX_CONTEXT_AGE, MAX_EVENT_AGE = 0.080, 0.250, 0.500
 RESEARCH_TTL = 300
-SYNTHETIC_ORIGIN = re.compile(r"chrome-extension://[a-p]{32}/")
+EXTENSION_ORIGIN = re.compile(r"chrome-extension://[a-p]{32}/")
 CAPTURE_OPS = (
     "clipboard.capture.start", "clipboard.capture.context", "clipboard.capture.invalidate",
     "clipboard.capture.stop", "clipboard.prompt.copy",
@@ -23,9 +23,9 @@ CAPTURE_OPS = (
 
 
 def synthetic_enabled(database, origin):
-    """A normal build cannot enter capture through a browser preference or a website."""
+    """Keep the synthetic trust mode scoped to an explicitly configured temporary database."""
     if (os.name != "nt" or os.environ.get("MULTI_LLM_SYNTHETIC_CLIPBOARD") != "1"
-            or not SYNTHETIC_ORIGIN.fullmatch(origin)):
+            or not EXTENSION_ORIGIN.fullmatch(origin)):
         return False
     configured = os.environ.get("MULTI_LLM_RESEARCH_DB")
     try:
@@ -55,7 +55,7 @@ class ClipboardCapture:
         self.repo, self.clipboard, self.emit = repository, clipboard, emit
         self.session_id, self.epoch, self.origin = session_id, epoch, origin
         self.clock, self.terminate = clock, terminate
-        self.expires = clock() + ttl
+        self.expires = None if ttl is None else clock() + ttl
         self.lease_id = uuid4().hex
         self.condition = Condition()
         self.stopped = False
@@ -124,7 +124,7 @@ class ClipboardCapture:
                 self.condition.notify_all()
 
     def active(self):
-        return not self.stopped and self.clock() < self.expires
+        return not self.stopped and (self.expires is None or self.clock() < self.expires)
 
     def probe(self):
         with self.condition:
