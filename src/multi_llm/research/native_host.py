@@ -3,9 +3,16 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sys
+from threading import Lock
 
-from .native_protocol import FrameError, NativeDispatcher, encode_message, read_message, write_message
+from pydantic import ValidationError
+
+from .clipboard_capture import CAPTURE_OPS, synthetic_enabled
+from .clipboard_listener import Win32Clipboard, chrome_parent
+from .clipboard_port import ClipboardPort
+from .native_protocol import FrameError, NativeDispatcher, RequestEnvelope, read_message, write_message
 from .service import ResearchSessionService
+from .workflow import ResearchDomainError
 
 
 def _binary_stdio() -> tuple[object, object]:
@@ -37,33 +44,69 @@ def _database_path() -> Path:
     return path
 
 
-def run(stdin: object, stdout: object, service: ResearchSessionService) -> int:
+def run(stdin: object, stdout: object, service: ResearchSessionService, *, origin="", capture_factory=None) -> int:
     dispatcher = NativeDispatcher(service)
-    while True:
-        try:
-            raw = read_message(stdin)  # type: ignore[arg-type]
+    write_lock = Lock()
+
+    def emit(message):
+        with write_lock:
+            write_message(stdout, message)
+
+    port = ClipboardPort(service, origin, emit, capture_factory)
+    try:
+        while True:
+            try:
+                raw = read_message(stdin)  # type: ignore[arg-type]
+            except FrameError as exc:
+                emit(dispatcher.error(None, exc.code, str(exc), exc.retryable))
+                continue
             if raw is None:
                 return 0
-            response = dispatcher.dispatch(raw)
+            operation = raw.get("op")
+            if operation in CAPTURE_OPS:
+                try:
+                    request = RequestEnvelope.model_validate(raw)
+                    if request.v != 1:
+                        raise ResearchDomainError("UNSUPPORTED_VERSION", "Unsupported native protocol version")
+                    result = port.execute(operation, request.args)
+                    response = {"v": 1, "id": str(request.id), "ok": True, "result": result}
+                except ValidationError:
+                    request_id = raw.get("id")
+                    response = dispatcher.error(request_id if isinstance(request_id, str) else None,
+                                                "BAD_REQUEST", "Invalid clipboard request", False)
+                except ResearchDomainError as error:
+                    response = dispatcher.error(raw.get("id"), error.code, str(error), error.retryable)
+            elif port.capture:
+                response = dispatcher.error(raw.get("id"), "BAD_REQUEST", "Capture connection only", False)
+            else:
+                port.main_role |= operation != "system.hello"
+                response = dispatcher.dispatch(raw)
+                if operation == "system.hello" and capture_factory and response["ok"]:
+                    response["result"]["operations"].extend(CAPTURE_OPS)
             try:
-                write_message(stdout, response)  # type: ignore[arg-type]
+                emit(response)
             except FrameError as exc:
                 request_id = response.get("id") if isinstance(response.get("id"), str) else None
                 fallback = dispatcher.error(request_id, exc.code, str(exc), exc.retryable)
-                stdout.write(encode_message(fallback))
-                stdout.flush()
-        except FrameError as exc:
-            response = dispatcher.error(None, exc.code, str(exc), exc.retryable)
-            write_message(stdout, response)  # type: ignore[arg-type]
-        except Exception:
-            print("multi-llm-native-host: INTERNAL_ERROR", file=sys.stderr)
-            return 1
+                emit(fallback)
+            if operation == "clipboard.capture.start" and response["ok"]:
+                port.capture.start()
+    except Exception:
+        print("multi-llm-native-host: INTERNAL_ERROR", file=sys.stderr)
+        return 1
+    finally:
+        if port.capture:
+            port.capture.stop_after_eof()
 
 
 def main() -> None:
     stdin, stdout = _binary_stdio()
-    service = ResearchSessionService(_database_path())
-    raise SystemExit(run(stdin, stdout, service))
+    path = _database_path()
+    service = ResearchSessionService(path)
+    origin = sys.argv[1] if len(sys.argv) > 1 else ""
+    pid = chrome_parent() if synthetic_enabled(path, origin) else None
+    raise SystemExit(run(stdin, stdout, service, origin=origin,
+                         capture_factory=(lambda: Win32Clipboard(pid)) if pid else None))
 
 
 if __name__ == "__main__":

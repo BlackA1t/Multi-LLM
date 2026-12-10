@@ -4,6 +4,7 @@ from itertools import groupby
 import sqlite3
 
 from .workflow import ResearchDomainError
+from .response_envelope import parse_response, transport_copy
 
 
 _PROVIDER_LABELS = {
@@ -36,13 +37,13 @@ def _comparison_text(text: str) -> str:
 
 
 def _is_saved_prompt(
-    connection: sqlite3.Connection, session: sqlite3.Row, candidate: str, digest: str
+    connection: sqlite3.Connection, session: sqlite3.Row, candidate: str, digest: str | None
 ) -> bool:
     session_id = session["session_id"]
     if any(prompt is not None and _comparison_text(prompt) == candidate
            for prompt in (session["question"], session["perplexity_prompt"])):
         return True
-    if connection.execute(_PROMPT_ARTIFACTS + " AND p.sha256 = ? LIMIT 1", (session_id, digest)).fetchone():
+    if digest and connection.execute(_PROMPT_ARTIFACTS + " AND p.sha256 = ? LIMIT 1", (session_id, digest)).fetchone():
         return True
     artifacts = connection.execute(_PROMPT_ARTIFACTS + " ORDER BY p.task_id, p.version", (session_id,))
     for _, task_artifacts in groupby(artifacts, key=lambda row: row["task_id"]):
@@ -69,7 +70,7 @@ def _is_saved_prompt(
 
 
 def validate_manual_import(
-    connection: sqlite3.Connection, session: sqlite3.Row, task: sqlite3.Row, text: str, digest: str
+    connection: sqlite3.Connection, session: sqlite3.Row, task: sqlite3.Row, text: str, digest: str | None
 ) -> None:
     candidate = _comparison_text(text)
     if _is_saved_prompt(connection, session, candidate, digest):
@@ -80,7 +81,7 @@ def validate_manual_import(
     arguments = (session["session_id"], task["provider_id"])
     matching = connection.execute(
         _OTHER_RESPONSES + " AND v.sha256 = ?" + _RESPONSE_ORDER + " LIMIT 1", (*arguments, digest)
-    ).fetchone()
+    ).fetchone() if digest else None
     if matching is None:
         rows = connection.execute(_OTHER_RESPONSES + _RESPONSE_ORDER, arguments)
         matching = next((row for row in rows if _comparison_text(row["response_text"]) == candidate), None)
@@ -92,3 +93,14 @@ def validate_manual_import(
             "DUPLICATE_RESPONSE",
             f"Импорт отклонён: этот ответ уже был сохранён в задании {provider}, стадия {phase}",
         )
+
+
+def validate_auto_import(connection, session, task, raw: str, body: str, scope: str) -> None:
+    for candidate in (raw, body):
+        validate_manual_import(connection, session, task, candidate, None)
+        if _comparison_text(candidate).endswith(_comparison_text(transport_copy("", scope))):
+            raise ResearchDomainError("CLIPBOARD_PROMPT", "Clipboard contains a transport prompt")
+    for row in connection.execute(_OTHER_RESPONSES, (session["session_id"], task["provider_id"])):
+        envelope = parse_response(row["response_text"])
+        if envelope and _comparison_text(envelope.body) == _comparison_text(body):
+            raise ResearchDomainError("DUPLICATE_RESPONSE", "Clipboard answer was already saved")

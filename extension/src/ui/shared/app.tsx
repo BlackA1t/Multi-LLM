@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { useResearch } from "./use-research";
+import { ClipboardSwitch } from "./clipboard-switch";
 import {
   AppHeader,
   ConnectionHelp,
@@ -74,7 +75,9 @@ export function ResearchApp() {
     <main className="sidepanel-content">
       {showNew && <CreateSessionForm onCreate={research.createSession} disabled={research.busy || research.connection !== "CONNECTED"} />}
       {showHistory && <SessionHistory sessions={research.sessions} activeId={research.session?.session_id} onSelect={(id) => void research.selectSession(id)} nextCursor={research.nextCursor} onMore={() => research.nextCursor !== null && void research.loadHistory(research.nextCursor)} loading={research.busy} />}
-      {showSession && <><SessionOverview session={research.session!} tasks={research.tasks} syncing={research.syncing} tools={taskTools} onUpdateIntake={research.updateIntake ?? undefined} />{actions}</>}
+      {showSession && <><ClipboardSwitch sessionId={research.session!.session_id}
+        active={research.session!.status === "ACTIVE" && research.session!.phase !== "DRAFT"} />
+        <SessionOverview session={research.session!} tasks={research.tasks} syncing={research.syncing} tools={taskTools} onUpdateIntake={research.updateIntake ?? undefined} />{actions}</>}
     </main>
   </div>;
 }

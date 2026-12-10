@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
   build: {
     outDir: "dist",
@@ -14,6 +14,7 @@ export default defineConfig({
       input: {
         sidepanel: resolve(projectRoot, "sidepanel.html"),
         background: resolve(projectRoot, "src/background.ts"),
+        ...(mode === "clipboard-synthetic" ? { synthetic: resolve(projectRoot, "synthetic-copy.html") } : {}),
       },
       output: {
         entryFileNames: (chunk) => chunk.name === "background" ? "background.js" : "assets/[name]-[hash].js",
@@ -27,4 +28,4 @@ export default defineConfig({
     setupFiles: ["./tests/setup.ts"],
     coverage: { reporter: ["text"] },
   },
-});
+}));

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -10,7 +10,7 @@ import sqlite3
 import time
 from uuid import UUID, uuid4
 
-from .import_integrity import validate_manual_import
+from .import_integrity import validate_manual_import, validate_auto_import
 from .migration import migrate
 from .models import (
     Assignment,
@@ -41,6 +41,7 @@ from .models import (
     utcnow,
 )
 from .prompts import PromptComposer
+from .response_envelope import TRANSPORT_VERSION, parse_response, scope_for, transport_copy
 from .provider_catalog import (
     CURRENT_REVIEWER_ROSTER, LEGACY_REVIEWER_PROVIDERS, PERPLEXITY_SEARCH_ASSIGNMENT,
     R0_ASSIGNMENTS, REVIEWER_ROSTERS,
@@ -116,12 +117,13 @@ class ResearchRepository:
         return connection
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self, commit_guard=nullcontext) -> Iterator[sqlite3.Connection]:
         connection = self._connection()
         try:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
-            connection.execute("COMMIT")
+            with commit_guard():
+                connection.execute("COMMIT")
         except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -1566,117 +1568,230 @@ class ResearchRepository:
             if not text.strip():
                 raise ResearchDomainError("BAD_REQUEST", "Response text must not be empty")
             validate_manual_import(connection, session, task, text, upload["sha256"])
-            now = _timestamp()
-            result = connection.execute("SELECT * FROM research_results WHERE task_id = ?", (upload["task_id"],)).fetchone()
-            if source_type == "clipboard_manual" and result and upload["mode"] == "revise" and connection.execute(
-                "SELECT 1 FROM response_revisions WHERE result_id = ? AND version = ? AND sha256 = ?",
-                (result["result_id"], result["current_revision"], upload["sha256"]),
-            ).fetchone():
-                raise ResearchDomainError("DUPLICATE_RESPONSE", "Этот текст уже сохранён для данного задания.")
-            if not result:
-                if upload["mode"] != "create":
-                    raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)
-                result_id = str(uuid4())
-                version = 1
-                connection.execute(
-                    "INSERT INTO research_results VALUES (?, ?, ?, ?, ?, ?)",
-                    (result_id, upload["task_id"], source_type, reported_model, version, now),
-                )
-            else:
-                if upload["mode"] == "create":
-                    if not connection.execute(
-                        "SELECT 1 FROM response_cancellations WHERE result_id = ? AND version = ?",
-                        (result["result_id"], result["current_revision"]),
-                    ).fetchone():
-                        raise ResearchDomainError("INVALID_PHASE", "Task already has a response")
-                elif result["current_revision"] != upload["expected_result_version"]:
-                    raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)
-                result_id = result["result_id"]
-                version = result["current_revision"] + 1
-                connection.execute(
-                    "UPDATE research_results SET current_revision = ?, source_type = ?, reported_model = ? WHERE result_id = ?",
-                    (version, source_type, reported_model, result_id),
-                )
-            revision_id = str(uuid4())
-            connection.execute(
-                "INSERT INTO response_revisions VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (revision_id, result_id, version, text, len(content), upload["sha256"], now),
-            )
-            if TaskKind(task["kind"]) == TaskKind.S1_SYNTHESIS:
-                package = connection.execute(
-                    "SELECT package_id FROM s1_packages WHERE task_id = ?", (upload["task_id"],)
-                ).fetchone()
-                if not package:
-                    raise ResearchDomainError("INVALID_PHASE", "S1 task has no prepared package")
-                connection.execute(
-                    "INSERT OR IGNORE INTO s1_result_links VALUES (?, ?)",
-                    (result_id, package["package_id"]),
-                )
-                if upload["mode"] == "revise" and Phase(session["phase"]) in {Phase.S1_REVIEW, Phase.S2}:
-                    connection.execute(
-                        """UPDATE research_tasks
-                           SET status = ?, revision = revision + 1, updated_at = ?
-                           WHERE session_id = ? AND phase = ? AND kind = ? AND status != ?""",
-                        (TaskStatus.STALE.value, now, session["session_id"], Phase.S1_REVIEW.value,
-                         TaskKind.S1_REVIEW.value, TaskStatus.STALE.value),
-                    )
-                    connection.execute(
-                        "UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND kind = ? AND status != ?",
-                        (TaskStatus.STALE.value, now, session["session_id"], TaskKind.S2_SYNTHESIS.value, TaskStatus.STALE.value),
-                    )
-            elif TaskKind(task["kind"]) == TaskKind.S1_REVIEW:
-                package = connection.execute(
-                    "SELECT package_id FROM reviewer_packages WHERE task_id = ?",
-                    (upload["task_id"],),
-                ).fetchone()
-                if not package:
-                    raise ResearchDomainError("INVALID_PHASE", "Reviewer task has no prepared package")
-                connection.execute(
-                    "INSERT OR IGNORE INTO reviewer_result_links VALUES (?, ?)",
-                    (result_id, package["package_id"]),
-                )
-                if upload["mode"] == "revise" and Phase(session["phase"]) == Phase.S2:
-                    connection.execute(
-                        "UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND kind = ? AND status != ?",
-                        (TaskStatus.STALE.value, now, session["session_id"], TaskKind.S2_SYNTHESIS.value, TaskStatus.STALE.value),
-                    )
-            elif TaskKind(task["kind"]) == TaskKind.S2_SYNTHESIS:
-                package = connection.execute("SELECT package_id FROM s2_packages WHERE task_id = ?", (upload["task_id"],)).fetchone()
-                if not package or self._get_s2_package(connection, session["session_id"]).stale:
-                    raise ResearchDomainError("STALE_REVISION", "S2 package inputs changed", retryable=True)
-                connection.execute("INSERT OR IGNORE INTO s2_result_links VALUES (?, ?)", (result_id, package["package_id"]))
-            if upload["mode"] == "create":
-                current = TaskStatus(task["status"])
-                if current == TaskStatus.PROMPT_READY:
-                    require_task_transition(current, TaskStatus.AWAITING_USER)
-                    current = TaskStatus.AWAITING_USER
-                require_task_transition(current, TaskStatus.RECEIVED)
-                connection.execute(
-                    "UPDATE research_tasks SET status = ?, gap_reason = NULL, revision = revision + 1, updated_at = ? WHERE task_id = ?",
-                    (TaskStatus.RECEIVED.value, now, upload["task_id"]),
-                )
-            completing_s2 = TaskKind(task["kind"]) == TaskKind.S2_SYNTHESIS and upload["mode"] == "create"
-            updated = self._update_session(
-                connection, session, phase=Phase.DONE if completing_s2 else Phase(session["phase"]),
-                status=(SessionStatus.COMPLETED_WITH_GAPS if session["gap_reason"] else SessionStatus.COMPLETED)
-                    if completing_s2 else SessionStatus(session["status"]),
-                gap_reason=session["gap_reason"], now=now,
-            )
-            self._event(connection, session["session_id"], "response.committed", result_id, updated.revision, now)
-            task_row = connection.execute("SELECT * FROM research_tasks WHERE task_id = ?", (upload["task_id"],)).fetchone()
-            response = ResponseMetadata(
-                result_id=result_id, task_id=upload["task_id"], version=version,
-                source_type=source_type, reported_model=reported_model,
-                size_bytes=len(content), sha256=upload["sha256"], created_at=now,
-            )
-            result_receipt = ResponseReceipt(response=response, task=self._task(task_row), session_revision=updated.revision)
-            connection.execute(
-                "INSERT INTO operation_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (operation, idempotency_key, session["session_id"], upload["task_id"], digest,
-                 result_receipt.model_dump_json(), now),
+            stored = self._persist_response(
+                connection, session, task, text, len(content), upload["sha256"], upload["mode"],
+                upload["expected_result_version"], source_type, reported_model, operation, idempotency_key, digest,
             )
             connection.execute("DELETE FROM response_uploads WHERE upload_id = ?", (str(upload_id),))
-            return result_receipt
+            return stored
+
+    def _clipboard_target(self, connection, session, task_id):
+        task = self._active_response_task(connection, session, task_id)
+        if (session["status"] != "ACTIVE" or task["phase"] != session["phase"]
+                or task["status"] not in {"PROMPT_READY", "AWAITING_USER"}):
+            raise ResearchDomainError("INVALID_PHASE", "Task cannot accept an automatic response")
+        if connection.execute(
+            """SELECT 1 FROM research_results r WHERE r.task_id=? AND NOT EXISTS (
+                   SELECT 1 FROM response_cancellations c
+                   WHERE c.result_id=r.result_id AND c.version=r.current_revision)""", (str(task_id),)
+        ).fetchone():
+            raise ResearchDomainError("INVALID_PHASE", "Task already has an active response")
+        kind = TaskKind(task["kind"])
+        package = None
+        if kind == TaskKind.S1_SYNTHESIS:
+            package = self._get_s1_package(connection, session["session_id"])
+        elif kind == TaskKind.S1_REVIEW:
+            row = connection.execute("SELECT package_id FROM reviewer_packages WHERE task_id=?", (str(task_id),)).fetchone()
+            package = self._get_reviewer_package(connection, row["package_id"])
+        elif kind == TaskKind.S2_SYNTHESIS:
+            package = self._get_s2_package(connection, session["session_id"])
+        artifact = connection.execute(
+            "SELECT version, sha256 FROM prompt_artifacts WHERE task_id=? ORDER BY version DESC LIMIT 1", (str(task_id),)
+        ).fetchone()
+        if not artifact or (package and (package.stale or str(package.task_id) != str(task_id))):
+            raise ResearchDomainError("STALE_REVISION", "Clipboard prompt is stale")
+        fingerprint = package.input_fingerprint if package else artifact["sha256"]
+        scope = scope_for(session["session_id"], task["phase"], task["round_id"], task["kind"], fingerprint)
+        return task, {"transport_version": TRANSPORT_VERSION, "scope": scope, "input_fingerprint": fingerprint,
+                      "package_id": str(package.package_id) if package else None,
+                      "template_version": package.template_version if package else artifact["version"],
+                      "artifact_version": artifact["version"], "artifact_sha256": artifact["sha256"]}
+
+    def clipboard_target(self, session_id, task_id, expected_revision):
+        with closing(self._connection()) as connection:
+            session = self._locked_session(connection, session_id, expected_revision)
+            task, provenance = self._clipboard_target(connection, session, task_id)
+            return task["provider_id"], provenance["scope"]
+
+    def clipboard_prompt(self, session_id, expected_revision, *, task_id=None, package_id=None, part_index=None):
+        with closing(self._connection()) as connection:
+            session = self._locked_session(connection, session_id, expected_revision)
+            if package_id:
+                row = connection.execute(
+                    """SELECT task_id FROM s1_packages WHERE package_id=? AND session_id=?
+                       UNION ALL SELECT task_id FROM reviewer_packages WHERE package_id=? AND session_id=?
+                       UNION ALL SELECT task_id FROM s2_packages WHERE package_id=? AND session_id=?""",
+                    (str(package_id), str(session_id)) * 3,
+                ).fetchone()
+                if not row:
+                    raise ResearchDomainError("NOT_FOUND", "Clipboard package not found")
+                task_id = row["task_id"]
+            _, provenance = self._clipboard_target(connection, session, task_id)
+            if provenance["package_id"] != (str(package_id) if package_id else None):
+                raise ResearchDomainError("BAD_REQUEST", "Clipboard prompt does not match package")
+            version = part_index + 1 if package_id else provenance["artifact_version"]
+            artifact = connection.execute(
+                "SELECT prompt_text FROM prompt_artifacts WHERE task_id=? AND version=?", (str(task_id), version)
+            ).fetchone()
+            if not artifact:
+                raise ResearchDomainError("NOT_FOUND", "Clipboard prompt part not found")
+            text = artifact["prompt_text"]
+            if version == provenance["artifact_version"]:
+                text = transport_copy(text, provenance["scope"])
+                if len(text.encode("utf-8")) > MAX_PROMPT_BYTES:
+                    raise ResearchDomainError("TOO_LARGE", "Transport prompt exceeds the size limit")
+            return text
+
+    def commit_clipboard_auto(self, session_id, task_id, expected_revision, raw, *, commit_guard):
+        envelope = parse_response(raw)
+        if envelope is None:
+            raise ResearchDomainError("INVALID_ENVELOPE", "Automatic response boundaries are invalid")
+        body = envelope.body.encode("utf-8")
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ResearchDomainError("TOO_LARGE", "Automatic response exceeds the limit")
+        with self._transaction(commit_guard) as connection:
+            operation = "clipboard.auto.commit"
+            prefix = f"{session_id}:{task_id}:{expected_revision}:"
+            prior = connection.execute(
+                "SELECT receipt_json FROM operation_receipts WHERE operation=? AND session_id=? AND task_id=? "
+                "AND idempotency_key LIKE ?", (operation, str(session_id), str(task_id), prefix + "%"),
+            ).fetchone()
+            if prior:
+                payload = json.loads(prior["receipt_json"])
+                provenance = payload.pop("transport")
+                receipt = ResponseReceipt.model_validate(payload)
+                if (envelope.scope == provenance["scope"] and envelope.provider in {receipt.task.provider_id, "unknown"}
+                        and hashlib.sha256(body).hexdigest() == receipt.response.sha256):
+                    return receipt
+                raise ResearchDomainError("STALE_REVISION", "Clipboard response was already committed")
+            session = self._locked_session(connection, session_id, expected_revision)
+            task, provenance = self._clipboard_target(connection, session, task_id)
+            if envelope.scope != provenance["scope"]:
+                raise ResearchDomainError("STALE_SCOPE", "Clipboard scope is no longer current")
+            if envelope.provider not in {task["provider_id"], "unknown"}:
+                raise ResearchDomainError("PROVIDER_CONFLICT", "Clipboard provider conflicts with the assignment")
+            validate_auto_import(connection, session, task, raw, envelope.body, envelope.scope)
+            sha256 = hashlib.sha256(body).hexdigest()
+            return self._persist_response(
+                connection, session, task, envelope.body, len(body), sha256, "create", None, "clipboard_auto",
+                None, operation, prefix + sha256, sha256, provenance={"transport": provenance},
+            )
+
+    def _persist_response(
+        self, connection, session, task, text, size, sha256, mode, expected_result_version,
+        source_type, reported_model, operation, idempotency_key, digest, *, provenance=None,
+    ) -> ResponseReceipt:
+        now = _timestamp()
+        result = connection.execute("SELECT * FROM research_results WHERE task_id = ?", (task["task_id"],)).fetchone()
+        if source_type == "clipboard_manual" and result and mode == "revise" and connection.execute(
+            "SELECT 1 FROM response_revisions WHERE result_id = ? AND version = ? AND sha256 = ?",
+            (result["result_id"], result["current_revision"], sha256),
+        ).fetchone():
+            raise ResearchDomainError("DUPLICATE_RESPONSE", "Этот текст уже сохранён для данного задания.")
+        if not result:
+            if mode != "create":
+                raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)
+            result_id = str(uuid4())
+            version = 1
+            connection.execute(
+                "INSERT INTO research_results VALUES (?, ?, ?, ?, ?, ?)",
+                (result_id, task["task_id"], source_type, reported_model, version, now),
+            )
+        else:
+            if mode == "create":
+                if not connection.execute(
+                    "SELECT 1 FROM response_cancellations WHERE result_id = ? AND version = ?",
+                    (result["result_id"], result["current_revision"]),
+                ).fetchone():
+                    raise ResearchDomainError("INVALID_PHASE", "Task already has a response")
+            elif result["current_revision"] != expected_result_version:
+                raise ResearchDomainError("STALE_REVISION", "Response changed in another window", retryable=True)
+            result_id = result["result_id"]
+            version = result["current_revision"] + 1
+            connection.execute(
+                "UPDATE research_results SET current_revision = ?, source_type = ?, reported_model = ? WHERE result_id = ?",
+                (version, source_type, reported_model, result_id),
+            )
+        revision_id = str(uuid4())
+        connection.execute(
+            "INSERT INTO response_revisions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (revision_id, result_id, version, text, size, sha256, now),
+        )
+        if TaskKind(task["kind"]) == TaskKind.S1_SYNTHESIS:
+            package = connection.execute(
+                "SELECT package_id FROM s1_packages WHERE task_id = ?", (task["task_id"],)
+            ).fetchone()
+            if not package:
+                raise ResearchDomainError("INVALID_PHASE", "S1 task has no prepared package")
+            connection.execute(
+                "INSERT OR IGNORE INTO s1_result_links VALUES (?, ?)",
+                (result_id, package["package_id"]),
+            )
+            if mode == "revise" and Phase(session["phase"]) in {Phase.S1_REVIEW, Phase.S2}:
+                connection.execute(
+                    """UPDATE research_tasks
+                       SET status = ?, revision = revision + 1, updated_at = ?
+                       WHERE session_id = ? AND phase = ? AND kind = ? AND status != ?""",
+                    (TaskStatus.STALE.value, now, session["session_id"], Phase.S1_REVIEW.value,
+                     TaskKind.S1_REVIEW.value, TaskStatus.STALE.value),
+                )
+                connection.execute(
+                    "UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND kind = ? AND status != ?",
+                    (TaskStatus.STALE.value, now, session["session_id"], TaskKind.S2_SYNTHESIS.value, TaskStatus.STALE.value),
+                )
+        elif TaskKind(task["kind"]) == TaskKind.S1_REVIEW:
+            package = connection.execute(
+                "SELECT package_id FROM reviewer_packages WHERE task_id = ?",
+                (task["task_id"],),
+            ).fetchone()
+            if not package:
+                raise ResearchDomainError("INVALID_PHASE", "Reviewer task has no prepared package")
+            connection.execute(
+                "INSERT OR IGNORE INTO reviewer_result_links VALUES (?, ?)",
+                (result_id, package["package_id"]),
+            )
+            if mode == "revise" and Phase(session["phase"]) == Phase.S2:
+                connection.execute(
+                    "UPDATE research_tasks SET status = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND kind = ? AND status != ?",
+                    (TaskStatus.STALE.value, now, session["session_id"], TaskKind.S2_SYNTHESIS.value, TaskStatus.STALE.value),
+                )
+        elif TaskKind(task["kind"]) == TaskKind.S2_SYNTHESIS:
+            package = connection.execute("SELECT package_id FROM s2_packages WHERE task_id = ?", (task["task_id"],)).fetchone()
+            if not package or self._get_s2_package(connection, session["session_id"]).stale:
+                raise ResearchDomainError("STALE_REVISION", "S2 package inputs changed", retryable=True)
+            connection.execute("INSERT OR IGNORE INTO s2_result_links VALUES (?, ?)", (result_id, package["package_id"]))
+        if mode == "create":
+            current = TaskStatus(task["status"])
+            if current == TaskStatus.PROMPT_READY:
+                require_task_transition(current, TaskStatus.AWAITING_USER)
+                current = TaskStatus.AWAITING_USER
+            require_task_transition(current, TaskStatus.RECEIVED)
+            connection.execute(
+                "UPDATE research_tasks SET status = ?, gap_reason = NULL, revision = revision + 1, updated_at = ? WHERE task_id = ?",
+                (TaskStatus.RECEIVED.value, now, task["task_id"]),
+            )
+        completing_s2 = TaskKind(task["kind"]) == TaskKind.S2_SYNTHESIS and mode == "create"
+        updated = self._update_session(
+            connection, session, phase=Phase.DONE if completing_s2 else Phase(session["phase"]),
+            status=(SessionStatus.COMPLETED_WITH_GAPS if session["gap_reason"] else SessionStatus.COMPLETED)
+                if completing_s2 else SessionStatus(session["status"]),
+            gap_reason=session["gap_reason"], now=now,
+        )
+        self._event(connection, session["session_id"], "response.committed", result_id, updated.revision, now)
+        task_row = connection.execute("SELECT * FROM research_tasks WHERE task_id = ?", (task["task_id"],)).fetchone()
+        response = ResponseMetadata(
+            result_id=result_id, task_id=task["task_id"], version=version,
+            source_type=source_type, reported_model=reported_model,
+            size_bytes=size, sha256=sha256, created_at=now,
+        )
+        result_receipt = ResponseReceipt(response=response, task=self._task(task_row), session_revision=updated.revision)
+        connection.execute(
+            "INSERT INTO operation_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (operation, idempotency_key, session["session_id"], task["task_id"], digest,
+             json.dumps({**result_receipt.model_dump(mode="json"), **provenance})
+             if provenance else result_receipt.model_dump_json(), now),
+        )
+        return result_receipt
 
     def cancel_response(
         self, session_id: UUID | str, task_id: UUID | str, *, expected_revision: int,

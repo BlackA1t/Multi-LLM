@@ -3,8 +3,14 @@ import { providerById } from "./provider-catalog";
 
 type Binding = { tabId: number };
 
+export function bindingKey(sessionId: string, providerId: string | null, taskId: string) {
+  return `research-tabs:${sessionId}:binding:${providerId === "chatgpt" ? providerId : taskId}`;
+}
+
 export class ResearchTabs {
   private queue = Promise.resolve();
+
+  constructor(private readonly fixtureUrl?: (providerId: string) => string) {}
 
   open(tasks: ResearchTask[], automatic: boolean): Promise<void> {
     const operation = this.queue.then(async () => {
@@ -24,13 +30,14 @@ export class ResearchTabs {
     const sessionKey = `research-tabs:${task.session_id}`;
     const deliveryKey = `${sessionKey}:opened:${task.task_id}`;
     // ChatGPT assignments share a browser tab across R0, S1 and S2.
-    const bindingKey = `${sessionKey}:binding:${provider.id === "chatgpt" ? provider.id : task.task_id}`;
+    const key = bindingKey(task.session_id, provider.id, task.task_id);
+    const url = this.fixtureUrl?.(provider.id) ?? provider.officialUrl;
     const storage = chrome.storage.session;
-    const saved = await storage.get([bindingKey, deliveryKey]);
+    const saved = await storage.get([key, deliveryKey]);
     if (automatic && saved[deliveryKey]) return;
-    const binding = saved[bindingKey] as Binding | undefined;
+    const binding = saved[key] as Binding | undefined;
     const existing = binding ? await chrome.tabs.get(binding.tabId).catch(() => undefined) : undefined;
-    if (existing?.id !== undefined) {
+    if (existing?.id !== undefined && (!this.fixtureUrl || existing.url === url)) {
       if (automatic) await storage.set({ [deliveryKey]: true });
       else {
         await chrome.tabs.update(existing.id, { active: true });
@@ -42,9 +49,9 @@ export class ResearchTabs {
     // Record the automatic attempt before the external side effect. A manual click can recover
     // after an interrupted creation without a replay automatically spawning another tab.
     if (automatic) await storage.set({ [deliveryKey]: true });
-    const tab = await chrome.tabs.create({ url: provider.officialUrl, active: !automatic });
+    const tab = await chrome.tabs.create({ url, active: !automatic });
     if (tab.id === undefined) throw new Error("Chrome did not return a tab ID");
-    await storage.set({ [bindingKey]: { tabId: tab.id } satisfies Binding });
+    await storage.set({ [key]: { tabId: tab.id } satisfies Binding });
     await this.group(task, tab.id, tab.windowId).catch(() => undefined);
   }
 

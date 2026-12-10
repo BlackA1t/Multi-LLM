@@ -86,6 +86,7 @@ export class NativeBridge {
     private readonly runtime: BridgeRuntime = chrome.runtime,
     private readonly timeoutMs = 15_000,
     private readonly maxPending = 32,
+    private readonly options?: { required: readonly string[]; event: (raw: unknown) => void; disconnected: () => void },
   ) {}
 
   get connectionState(): ConnectionState {
@@ -104,10 +105,16 @@ export class NativeBridge {
   }
 
   async reconnect(): Promise<HelloResult> {
-    this.port?.disconnect();
-    this.port = null;
-    this.rejectAll(new BridgeFailure("DISCONNECTED", "Соединение с Python было перезапущено", true));
+    this.disconnect();
     return this.connect();
+  }
+
+  disconnect(): void {
+    const port = this.port;
+    this.port = null;
+    this.state = "DISCONNECTED";
+    port?.disconnect();
+    this.rejectAll(new BridgeFailure("DISCONNECTED", "Соединение с Python было закрыто", true));
   }
 
   async request(operation: string, args: Record<string, unknown>): Promise<unknown> {
@@ -119,14 +126,14 @@ export class NativeBridge {
     try {
       const port = this.runtime.connectNative(HOST_NAME);
       this.port = port;
-      port.onMessage.addListener((message) => this.handleMessage(message));
-      port.onDisconnect.addListener(() => this.handleDisconnect());
+      port.onMessage.addListener((message) => { if (this.port === port) this.handleMessage(message); });
+      port.onDisconnect.addListener(() => { if (this.port === port) this.handleDisconnect(); });
       const result = await this.send("system.hello", {});
       if (!isHelloResult(result)) {
         this.state = "UNSUPPORTED_VERSION";
         throw new BridgeFailure("UNSUPPORTED_VERSION", "Python Host использует неподдерживаемый протокол");
       }
-      const missing = REQUIRED_OPERATIONS.filter((operation) => !result.operations.includes(operation));
+      const missing = (this.options?.required ?? REQUIRED_OPERATIONS).filter((operation) => !result.operations.includes(operation));
       if (missing.length > 0) {
         this.state = "UNSUPPORTED_VERSION";
         throw new BridgeFailure("UNSUPPORTED_VERSION", "Python Host не поддерживает обязательные операции");
@@ -182,7 +189,10 @@ export class NativeBridge {
 
   private handleMessage(raw: unknown): void {
     const response = parseNativeResponse(raw);
-    if (!response || response.v !== PROTOCOL_VERSION || typeof response.id !== "string") return;
+    if (!response || response.v !== PROTOCOL_VERSION || typeof response.id !== "string") {
+      this.options?.event(raw);
+      return;
+    }
     const pending = this.pending.get(response.id);
     if (!pending) return;
     clearTimeout(pending.timeout);
@@ -206,6 +216,7 @@ export class NativeBridge {
       this.state === "HOST_NOT_REGISTERED" ? "Python Host не зарегистрирован" : "Соединение с Python разорвано",
       true,
     ));
+    this.options?.disconnected();
   }
 
   private rejectAll(error: BridgeFailure): void {
